@@ -20,9 +20,9 @@ Why it exists: the owner uses "Health Data Export" (`com.teqxnology.healthdataex
 | 2. Decisions (where it runs, language, name, license) | **Done** (2026-12-14): see "Decisions" |
 | 3. Project folder and this memory file | **Done** (2026-12-14) |
 | 4. Quick prototype ("rush v1" to learn what works) | **Done** (2026-12-14). Built: reading data, the diagnostic view, the Sync button, the Apps Script, the gap flags. Tested end to end on the owner's phone and Sheet |
-| 5. Automatic daily sync | **Next** (owner's choice, 2026-12-14). Not started |
+| 5. Automatic daily sync | **Built and tested with a forced run** (2026-12-14). Waiting for the owner's check after the first real night. Not committed |
 
-**Next step**: automatic daily sync around 04:00 (see "What the prototype taught"). Not started; waiting for the owner's go.
+**Next step**: the owner checks the first night of automatic sync (see "Automatic daily sync" below). Then a commit, when the owner asks for it.
 
 Owner-specific findings, with real values, dates and the owner's own Sheets, are in `CLAUDE.local.md`. Claude Code loads it automatically; it is gitignored because this repo is public. Read it too.
 
@@ -39,8 +39,22 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 - **The Sheet layout:**
   - `Giorni`: Data, Stato, Passi, Kcal, Carboidrati, Grassi, Proteine, FC minima, Sonno, Perché da controllare, Aggiornato. The macro order is the owner's request.
   - `Code.gs` `readAligned()` realigns an existing tab to the current columns by header name, so a layout change no longer needs the tabs deleted. Tested with a mock in node.
-- **Automatic sync, agreed with the owner, not built yet:** around 04:00, read the previous day and resend the last 3 days (upsert), so late writes are picked up. Android will not run it at an exact time; the app must be excluded from Samsung's battery "sleeping apps". Needs `READ_HEALTH_DATA_IN_BACKGROUND` (feasibility A5).
+- **Automatic daily sync (built 2026-12-14, `src/lib/autosync.ts`):** see the section below.
 - **Raw dump for debugging:** the dev build has "Esporta grezzi al PC" (`src/lib/rawdump.ts`). It posts every raw record of a month to a collector on the PC through `adb reverse` (port 18765; 8765 is taken on this PC). The release build never calls it. Keep the dump outside the repo and delete it after the analysis.
+
+### Automatic daily sync (2026-12-14)
+
+- **What the owner asked:** once a day, without opening the app, send the last 3 complete days (3 days ago to yesterday, not today) with the button's upsert. The owner said an exact 04:00 is not needed: within about 30 minutes of waking up and using the phone is fine.
+- **Mechanism:** `expo-background-task` (WorkManager, MIT). Chosen over an exact AlarmManager alarm (needs `SCHEDULE_EXACT_ALARM`, denied by default since Android 14, plus Kotlin) and over a Kotlin worker (would duplicate the reading logic). The task runs about every 30 minutes; each run exits at once unless it is past 04:00 and today's sync has not worked yet. During Doze, Android holds jobs until a maintenance window or until the phone is used.
+- **Retries:** after a failure, at most one try per hour. Opening the app clears that wait, because the owner may just have fixed the cause.
+- **Status** is in SecureStore key `autoSync`: the last outcome with an Italian reason, and the times of the last 12 runs. No health values. The app's "Sincronizzazione automatica" card shows it.
+- **Permissions:** `READ_HEALTH_DATA_IN_BACKGROUND` is asked in the same Health Connect dialog as the others, when `getFeatureStatus` says it is available. `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` lets the battery button open the system dialog. Google Play forbids it for most apps; that only matters if the app ever goes to the Play Store.
+- **Lessons from the tests on the owner's phone:**
+  - The release crashed at launch: Room 2.6.1 (pulled in by WorkManager 2.10.5) ships `-keep class * extends androidx.room.RoomDatabase` without members, and R8 full mode then drops the constructor that WorkManager calls by reflection. Fixed with `extraProguardRules` in `app.json` (expo-build-properties).
+  - In the background, `expo-network` reported no network while the job had one (`ConnectivityManager.activeNetwork` is null for a background app). So the app never checks the network before sending; it asks only after a failed send, to choose between "niente rete" and "Foglio non raggiungibile".
+  - Samsung's "App mai in sospensione" picker did not list the release app once it was excluded from battery optimization. Its standby bucket was then 5 (EXEMPTED). Whether Samsung still puts it to sleep after days unused is not verified yet.
+- **Testing from adb (release build):** put the app in the background, then `adb shell dumpsys jobscheduler | grep "androidx.work.systemjobscheduler:u0a"` to find the job id, then `adb shell cmd jobscheduler run -f -n androidx.work.systemjobscheduler io.github.ilgranz.healthtosheets <id>`. A run after a success on the same day only records the run time.
+- `Code.gs` did not change.
 
 ### Prototype layout (2026-12-14)
 
@@ -52,6 +66,7 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
   - `diagnose()`, raw records per source app.
 - `src/lib/sheet.ts`: the link (parsed like meals-and-groceries) kept in expo-secure-store, and the POST to the script.
 - `src/lib/days.ts`: local-day helpers.
+- `src/lib/autosync.ts`: the automatic daily sync (background task, retries, status). `index.js` imports it before the screen, because the task must be defined in the global scope.
 - `apps-script/Code.gs`: `impostaCodice`, and `doPost`, which upserts the `Giorni` tab (key: date) and the `Sonno` tab (key: Health Connect record id). This Sheet layout is **provisional**.
 - Sync range: the first sync sends 30 days; later syncs go from 2 days before the last synced day to today.
 - Daily sleep: if Samsung Health wrote a session that night, only its sessions count. Otherwise all sources count.

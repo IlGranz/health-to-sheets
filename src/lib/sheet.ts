@@ -36,7 +36,14 @@ export async function forgetLink() {
 export const loadLastSync = () => SecureStore.getItemAsync(KEY_LAST);
 export const saveLastSync = (key: string) => SecureStore.setItemAsync(KEY_LAST, key);
 
-export class SheetError extends Error {}
+/** Why a send failed: no answer at all (network or script down), the secret code, or anything else. */
+export type SheetErrorKind = 'unreachable' | 'code' | 'sheet';
+
+export class SheetError extends Error {
+  constructor(message: string, readonly kind: SheetErrorKind = 'sheet') {
+    super(message);
+  }
+}
 
 /** Sends the rows; the script upserts them (same day or same session: the row is replaced). */
 export async function send(link: Link, days: DayRow[], nights: NightRow[]): Promise<{ days: number; nights: number }> {
@@ -57,14 +64,15 @@ export async function send(link: Link, days: DayRow[], nights: NightRow[]): Prom
       throw new SheetError('Il Foglio ha risposto in un modo che non capisco. Controlla il deployment dello script.');
     }
     if (!j.ok) {
-      throw new SheetError(j.errore === 'codice'
-        ? 'Il codice non è più valido: esegui di nuovo impostaCodice e ricollega l\'app.'
-        : `Il Foglio ha dato un errore: ${j.errore ?? 'sconosciuto'}`);
+      if (j.errore === 'codice') {
+        throw new SheetError('Il codice non è più valido: esegui di nuovo impostaCodice e ricollega l\'app.', 'code');
+      }
+      throw new SheetError(`Il Foglio ha dato un errore: ${j.errore ?? 'sconosciuto'}`);
     }
     return j.scritti ?? { days: days.length, nights: nights.length };
   } catch (e) {
     if (e instanceof SheetError) throw e;
-    throw new SheetError('Non riesco a raggiungere il Foglio: controlla la connessione.');
+    throw new SheetError('Non riesco a raggiungere il Foglio: controlla la connessione.', 'unreachable');
   } finally {
     clearTimeout(timer);
   }

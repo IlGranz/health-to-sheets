@@ -17,6 +17,7 @@ import {
   readRecords,
   requestPermission,
   type AggregateResultRecordType,
+  type BackgroundAccessPermission,
   type Permission,
   type ReadHealthDataHistoryPermission,
   type RecordType,
@@ -48,7 +49,15 @@ const SAMSUNG = 'com.sec.android.app.shealth';
 
 export type HealthState =
   | { available: false; reason: string }
-  | { available: true; granted: Set<DataType>; historyAvailable: boolean };
+  | {
+      available: true;
+      granted: Set<DataType>;
+      historyAvailable: boolean;
+      /** The phone lets apps read Health Connect while they are not on screen. */
+      backgroundAvailable: boolean;
+      /** The owner allowed it (needed by the automatic daily sync). */
+      backgroundGranted: boolean;
+    };
 
 export async function checkHealth(): Promise<HealthState> {
   const status = await getSdkStatus();
@@ -61,24 +70,37 @@ export async function checkHealth(): Promise<HealthState> {
   await initialize();
   const historyAvailable =
     (await getFeatureStatus(HealthConnectFeature.READ_HEALTH_DATA_HISTORY)) === FeatureStatus.AVAILABLE;
-  return { available: true, granted: await grantedTypes(), historyAvailable };
+  const backgroundAvailable =
+    (await getFeatureStatus(HealthConnectFeature.READ_HEALTH_DATA_IN_BACKGROUND)) === FeatureStatus.AVAILABLE;
+  return { available: true, historyAvailable, backgroundAvailable, ...(await grantedPermissions()) };
 }
 
-async function grantedTypes(): Promise<Set<DataType>> {
-  const granted = await getGrantedPermissions();
-  const out = new Set<DataType>();
-  for (const p of granted) {
-    if (p.accessType === 'read' && (TYPES as readonly string[]).includes(p.recordType)) out.add(p.recordType as DataType);
+export type Granted = { granted: Set<DataType>; backgroundGranted: boolean };
+
+/** What the owner allowed: the data types, and reading while the app is not on screen. */
+export async function grantedPermissions(): Promise<Granted> {
+  const list = await getGrantedPermissions();
+  const granted = new Set<DataType>();
+  let backgroundGranted = false;
+  for (const p of list) {
+    if (p.accessType !== 'read') continue;
+    if (p.recordType === 'BackgroundAccessPermission') backgroundGranted = true;
+    else if ((TYPES as readonly string[]).includes(p.recordType)) granted.add(p.recordType as DataType);
   }
-  return out;
+  return { granted, backgroundGranted };
 }
 
-/** Opens Health Connect's own dialog. Asks for older data too when the phone supports it. */
-export async function askPermissions(historyAvailable: boolean): Promise<Set<DataType>> {
-  const read: (Permission | ReadHealthDataHistoryPermission)[] = TYPES.map((recordType) => ({ accessType: 'read', recordType }));
+/**
+ * Opens Health Connect's own dialog. Asks for older data and for background reads (the automatic
+ * sync) too, when the phone supports them.
+ */
+export async function askPermissions(historyAvailable: boolean, backgroundAvailable: boolean): Promise<Granted> {
+  const read: (Permission | ReadHealthDataHistoryPermission | BackgroundAccessPermission)[] =
+    TYPES.map((recordType) => ({ accessType: 'read', recordType }));
   if (historyAvailable) read.push({ accessType: 'read', recordType: 'ReadHealthDataHistory' });
+  if (backgroundAvailable) read.push({ accessType: 'read', recordType: 'BackgroundAccessPermission' });
   await requestPermission(read);
-  return grantedTypes();
+  return grantedPermissions();
 }
 
 export { openHealthConnectSettings };

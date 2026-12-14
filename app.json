@@ -16,7 +16,9 @@
         "android.permission.health.READ_HEART_RATE",
         "android.permission.health.READ_RESTING_HEART_RATE",
         "android.permission.health.READ_SLEEP",
-        "android.permission.health.READ_HEALTH_DATA_HISTORY"
+        "android.permission.health.READ_HEALTH_DATA_HISTORY",
+        "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
@@ -30,7 +32,8 @@
         "expo-build-properties",
         {
           "android": {
-            "minSdkVersion": 26
+            "minSdkVersion": 26,
+            "extraProguardRules": "# WorkManager (expo-background-task) builds its Room database by reflection. Room 2.6.1 keeps the class but, under R8 full mode, not its constructor: the release crashed at launch.\n-keep class * extends androidx.room.RoomDatabase { <init>(); }"
           }
         }
       ],
@@ -47,7 +50,8 @@
           ]
         }
       ],
-      "./plugins/with-dev-variant"
+      "./plugins/with-dev-variant",
+      "expo-background-task"
     ]
   }
 }

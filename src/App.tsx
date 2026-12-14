@@ -1,10 +1,13 @@
 // Prototype: one screen with three cards. Health Connect (permissions), the Sheet (connect once,
 // then "Sincronizza") and a diagnostic view that shows one day's raw records per source app, to find
 // out where wrong numbers come from.
+import * as Application from 'expo-application';
+import * as Battery from 'expo-battery';
 import * as Clipboard from 'expo-clipboard';
+import * as IntentLauncher from 'expo-intent-launcher';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { AppState, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { QButton, QCard, QField, QLabel, QLoadingButton, QuieteProvider, qFont, qText } from 'quiete';
 import { addDays, dayLabel, today } from './lib/days';
@@ -15,8 +18,14 @@ import {
 import {
   SheetError, forgetLink, loadLastSync, loadLink, parseLink, saveLastSync, saveLink, send, type Link,
 } from './lib/sheet';
+import {
+  AUTO_DAYS, START_HOUR, allowRetryNow, backgroundTasksAllowed, loadAutoStatus, startAutoSync, stopAutoSync, type AutoStatus,
+} from './lib/autosync';
 import { sendRawDump } from './lib/rawdump';
 import { APP_THEME, C, S } from './lib/theme';
+
+/** "lunedì 15 dicembre alle 04:12" from a stored local time ("2026-12-15 04:12"). */
+const when = (t: string) => `${dayLabel(t.slice(0, 10))} alle ${t.slice(11, 16)}`;
 
 /** First sync: the last 30 days. Then from two days before the last sync, so late data is fixed. */
 const FIRST_DAYS = 30;
@@ -40,24 +49,41 @@ function Schermata() {
   const [diagError, setDiagError] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
   const [dumpStep, setDumpStep] = useState<string | null>(null);
+  const [auto, setAuto] = useState<AutoStatus | null>(null);
+  const [batteryOptimized, setBatteryOptimized] = useState<boolean | null>(null);
+  const [tasksAllowed, setTasksAllowed] = useState(true);
+
+  /** What can change outside the app: the automatic sync's outcome and the battery setting. */
+  const refreshAuto = useCallback(() => {
+    allowRetryNow().catch(() => undefined).then(loadAutoStatus).then(setAuto);
+    loadLastSync().then(setLastSync);
+    Battery.isBatteryOptimizationEnabledAsync().then(setBatteryOptimized, () => setBatteryOptimized(null));
+    backgroundTasksAllowed().then(setTasksAllowed, () => setTasksAllowed(true));
+  }, []);
 
   useEffect(() => {
     checkHealth().then(
       (h) => { setHealth(h); setHealthError(null); },
       (e) => setHealthError(`Errore di Health Connect: ${String((e as Error)?.message ?? e)}`),
     );
-    loadLink().then(setLink);
-    loadLastSync().then(setLastSync);
-  }, []);
+    loadLink().then((l) => {
+      setLink(l);
+      if (l) startAutoSync().catch(() => undefined);
+    });
+    refreshAuto();
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') refreshAuto(); });
+    return () => sub.remove();
+  }, [refreshAuto]);
 
   const granted = health?.available ? health.granted : new Set<never>();
   const missing = TYPES.filter((t) => !granted.has(t));
+  const backgroundMissing = !!health?.available && health.backgroundAvailable && !health.backgroundGranted;
 
   const permessi = async () => {
     if (!health?.available) return;
     try {
-      const g = await askPermissions(health.historyAvailable);
-      setHealth({ ...health, granted: g });
+      const g = await askPermissions(health.historyAvailable, health.backgroundAvailable);
+      setHealth({ ...health, ...g });
     } catch (e) {
       setHealthError(`Non sono riuscito a chiedere i permessi: ${String((e as Error)?.message ?? e)}`);
     }
@@ -68,6 +94,7 @@ function Schermata() {
     if (!l) { setLinkError('Questo non è il link del Foglio: copialo di nuovo dal registro di impostaCodice.'); return; }
     await saveLink(l);
     setLink(l);
+    await startAutoSync().catch(() => undefined);
     setLinkText('');
     setLinkError(null);
   };
@@ -81,8 +108,10 @@ function Schermata() {
 
   const scollega = async () => {
     await forgetLink();
+    await stopAutoSync().catch(() => undefined);
     setLink(null);
     setLastSync(null);
+    setAuto(null);
   };
 
   const sincronizza = async () => {
@@ -102,6 +131,19 @@ function Schermata() {
       throw new Error(e instanceof SheetError ? e.message : `Lettura non riuscita: ${String((e as Error)?.message ?? e)}`);
     }
   };
+
+  const pkg = Application.applicationId ?? '';
+  const escludiBatteria = async () => {
+    await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, { data: `package:${pkg}` })
+      .catch(() => IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+    refreshAuto();
+  };
+  const impostazioniApp = () =>
+    IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.APPLICATION_DETAILS_SETTINGS, { data: `package:${pkg}` })
+      .catch(() => undefined);
+
+  const last = auto?.last;
+  const autoOff = !link || (health?.available && (!health.backgroundAvailable || !health.backgroundGranted)) || !tasksAllowed;
 
   const leggiGiorno = async (key: string) => {
     setDay(key);
@@ -130,13 +172,17 @@ function Schermata() {
           {healthError ? <Testo danger>{healthError}</Testo> : null}
           {!health ? <Testo muted>Controllo Health Connect…</Testo> : null}
           {health && !health.available ? <Testo danger>{health.reason}</Testo> : null}
-          {health?.available && missing.length ? (
+          {health?.available && (missing.length || backgroundMissing) ? (
             <>
-              <Testo muted>Mancano: {missing.map((t) => TYPE_LABEL[t]).join(', ')}.</Testo>
+              <Testo muted>
+                Mancano: {[...missing.map((t) => TYPE_LABEL[t]), ...(backgroundMissing ? ['lettura in background'] : [])].join(', ')}.
+              </Testo>
               <QButton block label="Dai i permessi" onPress={permessi} />
             </>
           ) : null}
-          {health?.available && !missing.length ? <Testo muted>Passi, cibo, battito, battito a riposo e sonno: tutto consentito.</Testo> : null}
+          {health?.available && !missing.length && !backgroundMissing ? (
+            <Testo muted>Passi, cibo, battito, battito a riposo e sonno: tutto consentito{health.backgroundAvailable ? ', anche in background' : ''}.</Testo>
+          ) : null}
           {health?.available ? <QButton block variant="ghost" label="Apri Health Connect" onPress={openHealthConnectSettings} /> : null}
         </View>
       </QCard>
@@ -167,6 +213,54 @@ function Schermata() {
               <QButton block label="Incolla e collega" onPress={incolla} />
             </>
           )}
+        </View>
+      </QCard>
+
+      <QCard title="Sincronizzazione automatica" meta={autoOff ? 'Spenta' : 'Attiva'}>
+        <View style={{ gap: S[3] }}>
+          <Testo muted>
+            {`Ogni giorno, dalle ${START_HOUR} in poi, alla prima occasione manda gli ultimi ${AUTO_DAYS} giorni completi (da ${AUTO_DAYS} giorni fa a ieri). Se Android la rimanda, parte appena usi il telefono.`}
+          </Testo>
+          {!link ? <Testo danger>Collega prima il Foglio.</Testo> : null}
+          {health?.available && !health.backgroundAvailable ? (
+            <Testo danger>Questo telefono non permette di leggere Health Connect in background: la sincronizzazione automatica non può funzionare.</Testo>
+          ) : null}
+          {backgroundMissing ? (
+            <>
+              <Testo danger>Manca il permesso di leggere i dati in background: senza, la sincronizzazione automatica non parte.</Testo>
+              <QButton block label="Dai il permesso" onPress={permessi} />
+            </>
+          ) : null}
+          {!tasksAllowed ? <Testo danger>Android non permette a questa app di lavorare in background.</Testo> : null}
+
+          {last?.ok ? (
+            <Testo>{`Ultima: ${when(last.at)}, riuscita. Mandati da ${dayLabel(last.from)} a ${dayLabel(last.to)}: ${last.days} giorni e ${last.nights} notti.`}</Testo>
+          ) : null}
+          {last && !last.ok ? (
+            <>
+              <Testo danger>{`Ultima: ${when(last.at)}, non riuscita. ${last.reason}`}</Testo>
+              <Testo muted>{"Riprovo da sola alla prossima occasione, al massimo una volta all'ora."}</Testo>
+            </>
+          ) : null}
+          {link && !last ? <Testo muted>Non è ancora partita.</Testo> : null}
+          {auto?.runs.length ? (
+            <Text style={[qText.callout, { color: C.inkMuted }]}>
+              {`Ultimi controlli di Android: ${auto.runs.slice(0, 6).map((r) => `${r.slice(8, 10)}/${r.slice(5, 7)} ${r.slice(11, 16)}`).join(', ')}`}
+            </Text>
+          ) : null}
+
+          <QLabel>Batteria</QLabel>
+          {batteryOptimized === false ? <Testo muted>{"L'app è esclusa dall'ottimizzazione della batteria."}</Testo> : null}
+          {batteryOptimized ? (
+            <>
+              <Testo muted>{"Android può sospendere l'app per risparmiare batteria e saltare la sincronizzazione. Escludila dall'ottimizzazione."}</Testo>
+              <QButton block label="Escludi dall'ottimizzazione" onPress={escludiBatteria} />
+            </>
+          ) : null}
+          <Testo muted>
+            {"Sui telefoni Samsung mettila anche tra le app mai in sospensione: Impostazioni › Batteria › Limiti utilizzo in background › App mai in sospensione › aggiungi Health to Sheets. Nelle impostazioni dell'app, alla voce Batteria, scegli Senza restrizioni."}
+          </Testo>
+          <QButton block variant="ghost" label="Apri le impostazioni dell'app" onPress={impostazioniApp} />
         </View>
       </QCard>
 
