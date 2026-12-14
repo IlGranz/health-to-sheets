@@ -21,6 +21,7 @@ Why it exists: the owner uses "Health Data Export" (`com.teqxnology.healthdataex
 | 3. Project folder and this memory file | **Done** (2026-12-14) |
 | 4. Quick prototype ("rush v1" to learn what works) | **Done** (2026-12-14). Built: reading data, the diagnostic view, the Sync button, the Apps Script, the gap flags. Tested end to end on the owner's phone and Sheet |
 | 5. Automatic daily sync | **Built and tested with a forced run** (2026-12-14). Waiting for the owner's check after the first real night. Not committed |
+| 6. Own look (Quiete theme `health`, three pages) | **Done and approved by the owner** (2026-12-14). Quiete v0.4.2 published; the app's changes are committed |
 
 **Next step**: the owner checks the first night of automatic sync (see "Automatic daily sync" below). Then a commit, when the owner asks for it.
 
@@ -58,7 +59,11 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 
 ### Prototype layout (2026-12-14)
 
-- `src/App.tsx`: the one screen with three cards: Health Connect permissions, the Sheet (link and Sincronizza), and Diagnosi.
+- `src/App.tsx`: one screen with three pages under Quiete's floating tab bar (icons only, lucide-react-native) and the page title in the `QTopBar` oval:
+  - Sincronizza: the Sheet's state with a colored status word ("Tutto a posto", "Da sistemare", "Da controllare"), the Sincronizza button (or the link field when no Sheet is linked), and a "Stato" summary of Health Connect, the automatic sync and the battery;
+  - Impostazioni: Health Connect permissions, the automatic sync, the battery (the Samsung steps fold out) and unlinking the Sheet;
+  - Diagnosi: the diagnostic view, plus the dev-only raw dump card.
+  - Every part of a card that can appear, go or change height is wrapped in `Pezzo` (Quiete's `QUnfold`), so cards grow and shrink smoothly. This is a Quiete rule.
 - `src/lib/health.ts`:
   - permissions;
   - daily rows from aggregate reads;
@@ -70,7 +75,7 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 - `apps-script/Code.gs`: `impostaCodice`, and `doPost`, which upserts the `Giorni` tab (key: date) and the `Sonno` tab (key: Health Connect record id). This Sheet layout is **provisional**.
 - Sync range: the first sync sends 30 days; later syncs go from 2 days before the last synced day to today.
 - Daily sleep: if Samsung Health wrote a session that night, only its sessions count. Otherwise all sources count.
-- Theme: quiete `gymBlue` as a placeholder. The app needs its own Quiete theme before v1.
+- Theme: Quiete's own `health` theme (light, misty grey-green, teal accent #2e6e69), added in Quiete v0.4.2 on 2026-12-14 and chosen by the owner among three proposals. `app.json` `userInterfaceStyle` is `light`.
 - Package: `io.github.ilgranz.healthtosheets`, with the debug variant `.dev` from `plugins/with-dev-variant.js`. Build as in meals-and-groceries: write `android/local.properties` with cmake 3.31.6, then `assembleRelease -PreactNativeArchitectures=arm64-v8a`.
   - `npx expo prebuild` also deletes `android/local.properties`, so rewrite it after every prebuild.
   - Do not pin `compileSdkVersion` to 36 as the react-native-health-connect docs suggest. Expo SDK 58 modules need 37, and the build fails with `checkReleaseAarMetadata`. `expo-build-properties` sets only `minSdkVersion: 26`. Most likely step 4 is the repo skeleton: `git init`, LICENSE, README, the Expo project, and the Apps Script file.
@@ -102,7 +107,7 @@ The owner first said "Kotlin for the backend?". They also asked to use their Rea
 Sources and rerunnable test: feasibility report section F (F1–F3), test T6.
 
 **Decided** (the owner answered "Sì, Expo"):
-- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **`github:IlGranz/quiete#v0.4.1`** (the first MIT-licensed tag). This is the same stack and build process as meals-and-groceries.
+- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **`github:IlGranz/quiete#v0.4.2`** (v0.4.1 was the first MIT-licensed tag; v0.4.2 adds the `health` theme and the Unfold move). This is the same stack and build process as meals-and-groceries.
 - Health Connect access: `react-native-health-connect` 5.2.0 (MIT). Version 6.0.0 needs react-native ≥ 0.89, and the owner's stack is on 0.88. Version 5.2.0 has `READ_HEALTH_DATA_HISTORY` and `READ_HEALTH_DATA_IN_BACKGROUND`, and ships an Expo config plugin (`app.plugin.js`). Verified on 2026-12-14 with the npm registry and the GitHub API.
 - The Sheet side: Apps Script (JavaScript). Reuse the pattern of `D:\dev\meals-and-groceries\apps-script\Codice.gs`: a secret code created by an `impostaCodice` function, and a link the user pastes in the app.
 - Kotlin only if a custom native module turns out to be necessary.
@@ -121,6 +126,7 @@ Answered on 2026-12-14:
 - Which data reaches Health Connect: the owner sees every category in Health Connect, but the food data looks a bit wrong there too.
 - Automatic sync: right after v1, not in it (see "Background sync").
 - quiete's license: the owner said yes to MIT. Done on 2026-12-14: LICENSE added, package.json set to `MIT` and version 0.4.1, commit 4569aae, tag `v0.4.1` pushed to github.com/IlGranz/quiete. Only those three files were committed; the owner's other uncommitted work in `D:\dev\quiete` was left untouched. Test T6 confirms it.
+- Quiete v0.4.2 (2026-12-14, owner's request): commit 16ade32 "Add the health theme and the Unfold move (0.4.2)", pushed to `main` on GitHub (fast-forward) with tag `v0.4.2`. It was made in a separate worktree from v0.4.1, so the owner's uncommitted work in `D:\dev\quiete` was not touched; that local `main` is still at 4569aae, and pulling will need the owner's uncommitted changes merged (several of the same files changed).
 
 ## Facts to keep
 

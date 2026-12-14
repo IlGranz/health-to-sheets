@@ -1,15 +1,20 @@
-// Prototype: one screen with three cards. Health Connect (permissions), the Sheet (connect once,
-// then "Sincronizza") and a diagnostic view that shows one day's raw records per source app, to find
-// out where wrong numbers come from.
+// One screen with three pages under a floating tab bar. Sincronizza: where the Sheet stands, the
+// Sincronizza button and a short status of what the sync depends on. Impostazioni: Health Connect
+// permissions, the automatic sync, the battery and the Sheet link. Diagnosi: one day's raw records
+// per source app next to the total that goes into the Sheet, to find out where wrong numbers come from.
 import * as Application from 'expo-application';
 import * as Battery from 'expo-battery';
 import * as Clipboard from 'expo-clipboard';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
-import { AppState, ScrollView, Text, View } from 'react-native';
+import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, ScrollView, Text, View, type ScrollViewInstance } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { QButton, QCard, QField, QLabel, QLoadingButton, QuieteProvider, qFont, qText } from 'quiete';
+import {
+  QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QTopBar, QUnfold, QuieteProvider, qFont, qTabBarSpace,
+  qText, qTopBarHeight, type QTabItem,
+} from 'quiete';
 import { addDays, dayLabel, today } from './lib/days';
 import {
   TYPES, TYPE_LABEL, askPermissions, checkHealth, diagnose, openHealthConnectSettings, readRange,
@@ -22,7 +27,7 @@ import {
   AUTO_DAYS, START_HOUR, allowRetryNow, backgroundTasksAllowed, loadAutoStatus, startAutoSync, stopAutoSync, type AutoStatus,
 } from './lib/autosync';
 import { sendRawDump } from './lib/rawdump';
-import { APP_THEME, C, S } from './lib/theme';
+import { APP_THEME, C, ICON, R, S } from './lib/theme';
 
 /** "lunedì 15 dicembre alle 04:12" from a stored local time ("2026-12-15 04:12"). */
 const when = (t: string) => `${dayLabel(t.slice(0, 10))} alle ${t.slice(11, 16)}`;
@@ -31,12 +36,61 @@ const when = (t: string) => `${dayLabel(t.slice(0, 10))} alle ${t.slice(11, 16)}
 const FIRST_DAYS = 30;
 const OVERLAP_DAYS = 2;
 
+/** How a part of the sync stands: fine, needs the owner's action, or failed. */
+type Level = 'ok' | 'warn' | 'error';
+const LEVEL_COLOR: Record<Level, string> = { ok: C.success, warn: C.warning, error: C.danger };
+
+const TABS: QTabItem[] = [
+  { label: 'Sincronizza', icon: (color, size) => <RefreshCw color={color} size={size} strokeWidth={ICON.stroke} /> },
+  { label: 'Impostazioni', icon: (color, size) => <Settings2 color={color} size={size} strokeWidth={ICON.stroke} /> },
+  { label: 'Diagnosi', icon: (color, size) => <Stethoscope color={color} size={size} strokeWidth={ICON.stroke} /> },
+];
+
 function Testo({ children, muted, danger }: { children: React.ReactNode; muted?: boolean; danger?: boolean }) {
   return <Text style={[qText.body, { color: danger ? C.danger : muted ? C.inkMuted : C.ink }]}>{children}</Text>;
 }
 
+/** A dot and a word in the level's color: "Tutto a posto", "Da sistemare", "Attiva". */
+function Stato({ level, children }: { level: Level; children: string }) {
+  const color = LEVEL_COLOR[level];
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[2] }}>
+      <View style={{ width: S[2], height: S[2], borderRadius: R.full, backgroundColor: color }} />
+      <Text style={[qText.callout, qFont('700'), { color }]}>{children}</Text>
+    </View>
+  );
+}
+
+/** A card heading with its status on the right. */
+function Testata({ title, level, state }: { title: string; level?: Level; state?: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S[3] }}>
+      <Text style={[qText.headline, { color: C.ink, flexShrink: 1 }]}>{title}</Text>
+      {level && state ? <Stato level={level}>{state}</Stato> : null}
+    </View>
+  );
+}
+
+/** A part of a card that can appear, go or change height: it opens and closes with Quiete's Unfold,
+ *  with the card's spacing inside it so that a hidden part takes no room. */
+function Pezzo({ show, children }: { show: boolean; children: React.ReactNode }) {
+  return <QUnfold show={show} style={{ paddingTop: S[3], gap: S[3] }}>{children}</QUnfold>;
+}
+
+/** One line of the status summary: what it is on the left, how it stands on the right. */
+function Riga({ label, level, state }: { label: string; level: Level; state: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S[3], paddingVertical: S[1] }}>
+      <Text style={[qText.body, { color: C.ink, flexShrink: 1 }]}>{label}</Text>
+      <Stato level={level}>{state}</Stato>
+    </View>
+  );
+}
+
 function Schermata() {
   const insets = useSafeAreaInsets();
+  const scroll = useRef<ScrollViewInstance>(null);
+  const [page, setPage] = useState(0);
   const [health, setHealth] = useState<HealthState | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [link, setLink] = useState<Link | null>(null);
@@ -52,6 +106,7 @@ function Schermata() {
   const [auto, setAuto] = useState<AutoStatus | null>(null);
   const [batteryOptimized, setBatteryOptimized] = useState<boolean | null>(null);
   const [tasksAllowed, setTasksAllowed] = useState(true);
+  const [samsungHelp, setSamsungHelp] = useState(false);
 
   /** What can change outside the app: the automatic sync's outcome and the battery setting. */
   const refreshAuto = useCallback(() => {
@@ -159,135 +214,180 @@ function Schermata() {
     }
   };
 
-  return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: C.bg }}
-      keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ paddingTop: insets.top + S[6], paddingBottom: insets.bottom + S[8], paddingHorizontal: S[4], gap: S[5] }}
-    >
-      <Text style={[qText.display, qFont('800'), { color: C.ink }]}>Health to Sheets</Text>
+  // How each part stands, for the status words and the summary on the first page.
+  const healthLevel: Level | null = !health && !healthError ? null
+    : healthError || !health?.available ? 'error'
+    : missing.length || backgroundMissing ? 'warn' : 'ok';
+  const healthState = healthLevel === 'ok' ? 'Tutto consentito' : healthLevel === 'warn' ? 'Mancano permessi' : 'Non disponibile';
+  const autoLevel: Level = autoOff ? 'warn' : last && !last.ok ? 'error' : 'ok';
+  const autoState = autoOff ? 'Spenta' : last && !last.ok ? 'Non riuscita' : 'Attiva';
+  const batteryLevel: Level | null = batteryOptimized === null ? null : batteryOptimized ? 'warn' : 'ok';
+  const batteryState = batteryOptimized ? 'Ottimizzata' : 'Senza limiti';
+  const levels = [link ? 'ok' : 'warn', healthLevel, autoLevel, batteryLevel].filter((l): l is Level => !!l);
+  const overall: Level = levels.includes('error') ? 'error' : levels.includes('warn') ? 'warn' : 'ok';
+  const overallState = overall === 'ok' ? 'Tutto a posto' : overall === 'warn' ? 'Da sistemare' : 'Da controllare';
 
-      <QCard title="Health Connect" meta={health?.available ? `${granted.size} di ${TYPES.length} dati consentiti` : undefined}>
-        <View style={{ gap: S[3] }}>
-          {healthError ? <Testo danger>{healthError}</Testo> : null}
-          {!health ? <Testo muted>Controllo Health Connect…</Testo> : null}
-          {health && !health.available ? <Testo danger>{health.reason}</Testo> : null}
-          {health?.available && (missing.length || backgroundMissing) ? (
-            <>
-              <Testo muted>
-                Mancano: {[...missing.map((t) => TYPE_LABEL[t]), ...(backgroundMissing ? ['lettura in background'] : [])].join(', ')}.
-              </Testo>
-              <QButton block label="Dai i permessi" onPress={permessi} />
-            </>
-          ) : null}
-          {health?.available && !missing.length && !backgroundMissing ? (
-            <Testo muted>Passi, cibo, battito, battito a riposo e sonno: tutto consentito{health.backgroundAvailable ? ', anche in background' : ''}.</Testo>
-          ) : null}
-          {health?.available ? <QButton block variant="ghost" label="Apri Health Connect" onPress={openHealthConnectSettings} /> : null}
-        </View>
+  const vai = (i: number) => {
+    setPage(i);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  };
+
+  const sincronizzaPage = (
+    <>
+      <QCard>
+        <Testata title="Foglio Google" level={overall} state={overallState} />
+        <Pezzo show={!!link}>
+          <Testo>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
+        </Pezzo>
+        <Pezzo show={!!link && !!last?.ok}>
+          <Testo muted>{last?.ok ? `Automatica: ${when(last.at)}.` : ''}</Testo>
+        </Pezzo>
+        <Pezzo show={!!link && !!last && !last.ok}>
+          <Testo danger>{last && !last.ok ? `Automatica non riuscita ${when(last.at)}. ${last.reason}` : ''}</Testo>
+        </Pezzo>
+        <Pezzo show={!!link}>
+          <QLoadingButton label="Sincronizza" doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
+        </Pezzo>
+        <QUnfold show={!!link && !!progress} style={{ paddingTop: S[2] }}>
+          <Text style={[qText.body, { color: C.inkMuted, textAlign: 'center' }]}>{progress}</Text>
+        </QUnfold>
+        <Pezzo show={!link}>
+          <Testo muted>Collega il Foglio per iniziare.</Testo>
+          <QField
+            label="Link di collegamento"
+            value={linkText}
+            onChangeText={(t) => { setLinkText(t); setLinkError(null); }}
+            hint="healthtosheets://collega#collega=…"
+            help="Nel Foglio apri Estensioni › Apps Script, esegui impostaCodice e copia il link dal registro."
+            error={linkError}
+            underlineColorAndroid="transparent"
+            autoCapitalize="none"
+            autoCorrect={false}
+            onSubmitEditing={() => collega(linkText)}
+          />
+          <QButton block label="Incolla e collega" onPress={incolla} />
+        </Pezzo>
       </QCard>
 
-      <QCard title="Foglio Google" meta={link ? 'Collegato' : 'Non collegato'}>
-        <View style={{ gap: S[3] }}>
-          {link ? (
-            <>
-              <Testo muted>{lastSync ? `Ultima sincronizzazione fino a ${dayLabel(lastSync)}.` : `La prima sincronizzazione manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
-              <QLoadingButton label="Sincronizza" doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
-              {progress ? <Testo muted>{progress}</Testo> : null}
-              <QButton block variant="ghost" label="Scollega il Foglio" onPress={scollega} />
-            </>
-          ) : (
-            <>
-              <QField
-                label="Link di collegamento"
-                value={linkText}
-                onChangeText={(t) => { setLinkText(t); setLinkError(null); }}
-                hint="healthtosheets://collega#collega=…"
-                help="Nel Foglio apri Estensioni › Apps Script, esegui impostaCodice e copia il link che compare nel registro."
-                error={linkError}
-                underlineColorAndroid="transparent"
-                autoCapitalize="none"
-                autoCorrect={false}
-                onSubmitEditing={() => collega(linkText)}
-              />
-              <QButton block label="Incolla e collega" onPress={incolla} />
-            </>
-          )}
-        </View>
+      <QCard>
+        <Testata title="Stato" />
+        <Pezzo show={!healthLevel}><Testo muted>Controllo Health Connect…</Testo></Pezzo>
+        <Pezzo show={!!healthLevel}><Riga label="Health Connect" level={healthLevel ?? 'ok'} state={healthState} /></Pezzo>
+        <Pezzo show><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
+        <Pezzo show={!!batteryLevel}><Riga label="Batteria" level={batteryLevel ?? 'ok'} state={batteryState} /></Pezzo>
+        <Pezzo show={overall !== 'ok' && !!link}>
+          <QButton block variant="soft" label="Sistema nelle impostazioni" onPress={() => vai(1)} />
+        </Pezzo>
+      </QCard>
+    </>
+  );
+
+  const missingText = [...missing.map((t) => TYPE_LABEL[t]), ...(backgroundMissing ? ['lettura in background'] : [])].join(', ');
+  const healthMissing = !!health?.available && (missing.length > 0 || backgroundMissing);
+
+  const impostazioniPage = (
+    <>
+      <QCard>
+        <Testata title="Health Connect" level={healthLevel ?? undefined} state={healthLevel ? healthState : undefined} />
+        <Pezzo show={!!healthError}><Testo danger>{healthError}</Testo></Pezzo>
+        <Pezzo show={!health && !healthError}><Testo muted>Controllo Health Connect…</Testo></Pezzo>
+        <Pezzo show={!!health && !health.available}><Testo danger>{health && !health.available ? health.reason : ''}</Testo></Pezzo>
+        <Pezzo show={healthMissing}>
+          <Testo muted>{`Mancano: ${missingText}.`}</Testo>
+          <QButton block label="Dai i permessi" onPress={permessi} />
+        </Pezzo>
+        <Pezzo show={!!health?.available && !healthMissing}>
+          <Testo muted>{`${granted.size} di ${TYPES.length} dati consentiti${health?.available && health.backgroundAvailable ? ', anche in background' : ''}.`}</Testo>
+        </Pezzo>
+        <Pezzo show={!!health?.available}>
+          <QButton block variant="ghost" label="Apri Health Connect" onPress={openHealthConnectSettings} />
+        </Pezzo>
       </QCard>
 
-      <QCard title="Sincronizzazione automatica" meta={autoOff ? 'Spenta' : 'Attiva'}>
-        <View style={{ gap: S[3] }}>
-          <Testo muted>
-            {`Ogni giorno, dalle ${START_HOUR} in poi, alla prima occasione manda gli ultimi ${AUTO_DAYS} giorni completi (da ${AUTO_DAYS} giorni fa a ieri). Se Android la rimanda, parte appena usi il telefono.`}
-          </Testo>
-          {!link ? <Testo danger>Collega prima il Foglio.</Testo> : null}
-          {health?.available && !health.backgroundAvailable ? (
-            <Testo danger>Questo telefono non permette di leggere Health Connect in background: la sincronizzazione automatica non può funzionare.</Testo>
-          ) : null}
-          {backgroundMissing ? (
-            <>
-              <Testo danger>Manca il permesso di leggere i dati in background: senza, la sincronizzazione automatica non parte.</Testo>
-              <QButton block label="Dai il permesso" onPress={permessi} />
-            </>
-          ) : null}
-          {!tasksAllowed ? <Testo danger>Android non permette a questa app di lavorare in background.</Testo> : null}
-
-          {last?.ok ? (
-            <Testo>{`Ultima: ${when(last.at)}, riuscita. Mandati da ${dayLabel(last.from)} a ${dayLabel(last.to)}: ${last.days} giorni e ${last.nights} notti.`}</Testo>
-          ) : null}
-          {last && !last.ok ? (
-            <>
-              <Testo danger>{`Ultima: ${when(last.at)}, non riuscita. ${last.reason}`}</Testo>
-              <Testo muted>{"Riprovo da sola alla prossima occasione, al massimo una volta all'ora."}</Testo>
-            </>
-          ) : null}
-          {link && !last ? <Testo muted>Non è ancora partita.</Testo> : null}
-          {auto?.runs.length ? (
-            <Text style={[qText.callout, { color: C.inkMuted }]}>
-              {`Ultimi controlli di Android: ${auto.runs.slice(0, 6).map((r) => `${r.slice(8, 10)}/${r.slice(5, 7)} ${r.slice(11, 16)}`).join(', ')}`}
-            </Text>
-          ) : null}
-
-          <QLabel>Batteria</QLabel>
-          {batteryOptimized === false ? <Testo muted>{"L'app è esclusa dall'ottimizzazione della batteria."}</Testo> : null}
-          {batteryOptimized ? (
-            <>
-              <Testo muted>{"Android può sospendere l'app per risparmiare batteria e saltare la sincronizzazione. Escludila dall'ottimizzazione."}</Testo>
-              <QButton block label="Escludi dall'ottimizzazione" onPress={escludiBatteria} />
-            </>
-          ) : null}
-          <Testo muted>
-            {"Sui telefoni Samsung mettila anche tra le app mai in sospensione: Impostazioni › Batteria › Limiti utilizzo in background › App mai in sospensione › aggiungi Health to Sheets. Nelle impostazioni dell'app, alla voce Batteria, scegli Senza restrizioni."}
-          </Testo>
-          <QButton block variant="ghost" label="Apri le impostazioni dell'app" onPress={impostazioniApp} />
-        </View>
+      <QCard>
+        <Testata title="Sincronizzazione automatica" level={autoLevel} state={autoState} />
+        <Pezzo show>
+          <Testo muted>{`Ogni giorno dalle ${START_HOUR}, alla prima occasione, manda gli ultimi ${AUTO_DAYS} giorni completi.`}</Testo>
+        </Pezzo>
+        <Pezzo show={!link}><Testo danger>Collega prima il Foglio.</Testo></Pezzo>
+        <Pezzo show={!!health?.available && !health.backgroundAvailable}>
+          <Testo danger>Questo telefono non permette di leggere Health Connect in background.</Testo>
+        </Pezzo>
+        <Pezzo show={backgroundMissing}>
+          <Testo danger>Manca il permesso di leggere i dati in background.</Testo>
+          <QButton block label="Dai il permesso" onPress={permessi} />
+        </Pezzo>
+        <Pezzo show={!tasksAllowed}><Testo danger>Android non permette a questa app di lavorare in background.</Testo></Pezzo>
+        <Pezzo show={!!last?.ok}>
+          <Testo>{last?.ok ? `Ultima: ${when(last.at)}. Mandati da ${dayLabel(last.from)} a ${dayLabel(last.to)}: ${last.days} giorni e ${last.nights} notti.` : ''}</Testo>
+        </Pezzo>
+        <Pezzo show={!!last && !last.ok}>
+          <Testo danger>{last && !last.ok ? `Ultima: ${when(last.at)}, non riuscita. ${last.reason}` : ''}</Testo>
+          <Testo muted>{"Riprovo da sola, al massimo una volta all'ora."}</Testo>
+        </Pezzo>
+        <Pezzo show={!!link && !last}><Testo muted>Non è ancora partita.</Testo></Pezzo>
+        <Pezzo show={!!auto?.runs.length}>
+          <Text style={[qText.callout, { color: C.inkMuted }]}>
+            {`Ultimi controlli di Android: ${(auto?.runs ?? []).slice(0, 6).map((r) => `${r.slice(8, 10)}/${r.slice(5, 7)} ${r.slice(11, 16)}`).join(', ')}`}
+          </Text>
+        </Pezzo>
       </QCard>
 
-      <QCard title="Diagnosi" meta={dayLabel(day)}>
-        <View style={{ gap: S[3] }}>
-          <Testo muted>Per un giorno mostra i dati grezzi di ogni app accanto al totale che va nel Foglio. Confrontali con Samsung Health.</Testo>
-          <View style={{ flexDirection: 'row', gap: S[2] }}>
+      <QCard>
+        <Testata title="Batteria" level={batteryLevel ?? undefined} state={batteryLevel ? batteryState : undefined} />
+        <Pezzo show={batteryOptimized === false}><Testo muted>{"L'app è esclusa dall'ottimizzazione della batteria."}</Testo></Pezzo>
+        <Pezzo show={!!batteryOptimized}>
+          <Testo muted>{'Android può sospendere l\'app e saltare la sincronizzazione.'}</Testo>
+          <QButton block label="Escludi dall'ottimizzazione" onPress={escludiBatteria} />
+        </Pezzo>
+        <Pezzo show>
+          <QButton block variant="ghost" label={samsungHelp ? 'Nascondi i passi per Samsung' : 'Mostra i passi per Samsung'} onPress={() => setSamsungHelp((v) => !v)} />
+        </Pezzo>
+        <Pezzo show={samsungHelp}>
+          <Testo muted>Impostazioni › Batteria › Limiti utilizzo in background › App mai in sospensione › aggiungi Health to Sheets.</Testo>
+          <Testo muted>{"Poi nelle impostazioni dell'app, alla voce Batteria, scegli Senza restrizioni."}</Testo>
+          <QButton block variant="soft" label="Apri le impostazioni dell'app" onPress={impostazioniApp} />
+        </Pezzo>
+      </QCard>
+
+      <QCard>
+        <Testata title="Foglio Google" level={link ? 'ok' : 'warn'} state={link ? 'Collegato' : 'Non collegato'} />
+        <Pezzo show={!!link}><QButton block variant="ghost" label="Scollega il Foglio" onPress={scollega} /></Pezzo>
+        <Pezzo show={!link}><QButton block variant="soft" label="Collega il Foglio" onPress={() => vai(0)} /></Pezzo>
+      </QCard>
+    </>
+  );
+
+  const diagnosiPage = (
+    <>
+      <QCard>
+        <Testata title={dayLabel(day)} />
+        <Pezzo show>
+          <Testo muted>I dati grezzi di ogni app accanto al totale che va nel Foglio. Confrontali con Samsung Health.</Testo>
+          <View style={{ flexDirection: 'row', gap: S[2], flexWrap: 'wrap' }}>
             <QButton small variant="soft" label="Giorno prima" onPress={() => leggiGiorno(addDays(day, -1))} />
             <QButton small variant="soft" label="Oggi" onPress={() => leggiGiorno(today())} />
             <QButton small variant="soft" label="Giorno dopo" onPress={() => leggiGiorno(addDays(day, 1))} disabled={day >= today()} />
           </View>
-          {diagBusy ? <Testo muted>Leggo…</Testo> : null}
-          {diagError ? <Testo danger>{diagError}</Testo> : null}
-          {!diag && !diagBusy && !diagError ? <QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /> : null}
+        </Pezzo>
+        <Pezzo show={diagBusy}><Testo muted>Leggo…</Testo></Pezzo>
+        <Pezzo show={!!diagError}><Testo danger>{diagError}</Testo></Pezzo>
+        <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
+        <Pezzo show={!!diag}>
           {diag?.map((d) => (
             <View key={d.type} style={{ gap: S[1] }}>
               <QLabel>{TYPE_LABEL[d.type]}</QLabel>
-              <Testo>{d.total}</Testo>
+              <Text style={[qText.body, qFont('700'), { color: C.ink }]}>{d.total}</Text>
               {d.sources.map((s) => <Testo key={s.source} muted>{`${s.source}: ${s.text}`}</Testo>)}
               {d.items.map((it, i) => <Text key={i} style={[qText.callout, { color: C.inkMuted }]}>{it}</Text>)}
             </View>
           ))}
-        </View>
+        </Pezzo>
       </QCard>
       {__DEV__ ? (
-        <QCard title="Sviluppo" meta="Solo nella versione Dev">
-          <View style={{ gap: S[3] }}>
+        <QCard>
+          <Testata title="Sviluppo" level="warn" state="Solo versione Dev" />
+          <Pezzo show>
             <Testo muted>Manda al PC (adb reverse, porta 18765) tutti i record grezzi degli ultimi 31 giorni.</Testo>
             <QLoadingButton
               label="Esporta grezzi al PC"
@@ -303,11 +403,28 @@ function Schermata() {
                 }
               }}
             />
-            {dumpStep ? <Testo muted>{dumpStep}</Testo> : null}
-          </View>
+          </Pezzo>
+          <Pezzo show={!!dumpStep}><Testo muted>{dumpStep}</Testo></Pezzo>
         </QCard>
       ) : null}
-    </ScrollView>
+    </>
+  );
+
+  const titles = ['Health to Sheets', 'Impostazioni', 'Diagnosi'];
+
+  return (
+    <View style={{ flex: 1, backgroundColor: C.bg }}>
+      <ScrollView
+        ref={scroll}
+        style={{ flex: 1 }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
+      >
+        {page === 0 ? sincronizzaPage : page === 1 ? impostazioniPage : diagnosiPage}
+      </ScrollView>
+      <QTopBar title={titles[page]} topInset={insets.top} />
+      <QFloatingTabBar iconOnly bottomInset={insets.bottom} items={TABS} index={page} onChange={vai} />
+    </View>
   );
 }
 
@@ -315,7 +432,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <QuieteProvider theme={APP_THEME}>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         <Schermata />
       </QuieteProvider>
     </SafeAreaProvider>

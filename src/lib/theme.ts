@@ -2,9 +2,12 @@
 // comes from here (or from useQ()): no hard-coded values.
 import { qTokens, type QThemeName } from 'quiete';
 
-/** Prototype theme. The app should get its own Quiete theme before v1. */
-export const APP_THEME: QThemeName = 'gymBlue';
+/** The app's own Quiete theme: light, misty grey-green with a teal accent. */
+export const APP_THEME: QThemeName = 'health';
 
 export const C = qTokens.themes[APP_THEME];
 export const S = qTokens.space;
 export const R = qTokens.radius;
+
+/** Lucide icons: 1.75px stroke, as in the owner's other Quiete apps. */
+export const ICON = { stroke: 1.75 } as const;
