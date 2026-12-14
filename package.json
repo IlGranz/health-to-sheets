@@ -1,0 +1,40 @@
+{
+  "name": "health-to-sheets",
+  "version": "0.1.0",
+  "description": "Android app that copies Samsung Health data from Health Connect to a Google Sheet, with one button.",
+  "license": "MIT",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "lint": "expo lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@expo-google-fonts/manrope": "^0.4.3",
+    "@shopify/react-native-skia": "2.14.0",
+    "expo": "~58.1.1",
+    "expo-blur": "~58.0.6",
+    "expo-build-properties": "~58.0.12",
+    "expo-clipboard": "~58.0.4",
+    "expo-dev-client": "~58.0.22",
+    "expo-font": "~58.0.12",
+    "expo-haptics": "~58.0.8",
+    "expo-secure-store": "~58.0.4",
+    "expo-status-bar": "~58.0.5",
+    "quiete": "github:IlGranz/quiete#v0.4.1",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-health-connect": "5.2.0",
+    "react-native-reanimated": "4.7.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-worklets": "0.13.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
+    "typescript": "~6.0.3"
+  }
+}

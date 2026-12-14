@@ -1,0 +1,170 @@
+# health-to-sheets: project memory
+
+Read this whole file first, every session. It is the only record of what was decided. The chat where the project started is not available to you.
+
+## What the project is
+
+An Android app with one button, "Sincronizza". It reads the owner's Samsung Health data through Health Connect and writes it to a Google Sheet through a Google Apps Script web app bound to that Sheet. It is meant to be published on GitHub for other people to use.
+
+Why it exists: the owner uses "Health Data Export" (`com.teqxnology.healthdataexport`). That app is closed source: its GitHub repo, teqxnology/healthexport, holds only a README. So it cannot be fixed or forked. The owner's complaints (2026-12-14), which are this project's requirements:
+
+1. **Wrong numbers.** Steps and food (kcal and macros) in its Sheet are often buggy or wrong, and the owner has to type them in by hand.
+2. **No resting heart rate.** Only the minimum heart rate is there.
+3. **Automatic periodic export is behind a paywall** (premium). The owner wants it without having to sync by hand.
+
+## Where we are
+
+| Step | Status |
+|---|---|
+| 1. Feasibility check | **Done** (2026-12-14). Report: [docs/feasibility.md](docs/feasibility.md). Rerunnable checks: [tools/feasibility-checks.ps1](tools/feasibility-checks.ps1) |
+| 2. Decisions (where it runs, language, name, license) | **Done** (2026-12-14): see "Decisions" |
+| 3. Project folder and this memory file | **Done** (2026-12-14) |
+| 4. Quick prototype ("rush v1" to learn what works) | **Done** (2026-12-14). Built: reading data, the diagnostic view, the Sync button, the Apps Script, the gap flags. Tested end to end on the owner's phone and Sheet |
+| 5. Automatic daily sync | **Next** (owner's choice, 2026-12-14). Not started |
+
+**Next step**: automatic daily sync around 04:00 (see "What the prototype taught"). Not started; waiting for the owner's go.
+
+Owner-specific findings, with real values, dates and the owner's own Sheets, are in `CLAUDE.local.md`. Claude Code loads it automatically; it is gitignored because this repo is public. Read it too.
+
+### What the prototype taught (2026-12-14, from the owner's phone)
+
+- **Food: Samsung Health writes some meals twice into Health Connect.** Same app, same time, same name, same values; only the record id and a few milliseconds of start time differ. Health Connect's own total counts both. `dedupeFood()` in `src/lib/health.ts` sums food from raw records and keeps one of each identical group. Key: app, start time to the minute, name, kcal and macros. The owner confirmed the result against Samsung Health. The diagnostic view marks discarded duplicates and still prints each record's times, meal type, id and lastModifiedTime (no health values); drop that line before v1.
+- **Steps: two sources.** Samsung Health writes **one step record per day** (00:00 to 23:59) holding the day's total; the phone's own step counter (`com.android.healthconnect.phone.…`) also writes many small records. Health Connect's aggregate picks Samsung's; summing raw records would inflate steps. Use the aggregate.
+- **Samsung Health sometimes stops writing to Health Connect for hours or days and never fills the hole in.** Then steps (stale or missing daily record), food, heart rate and sleep are all short for that stretch. The app reproduces Health Connect exactly, so no reader of Health Connect can be right there. No documented way to make Samsung rewrite a period was found.
+  - **Decided by the owner: flag those days.** `findGaps()` in `src/lib/health.ts` fills two `Giorni` columns. "Stato" is "completo", "da controllare" or "giornata in corso". "Perché da controllare" lists every stretch of 2 hours or more without heart-rate samples (the watch measures all day), and a missing Samsung daily step record (past days only).
+- **Resting heart rate is not in Health Connect.** Zero `RestingHeartRate` records in the owner's whole history, with the permission granted. Samsung Health shows it but does not write it (public reports agree). The `Giorni` column was removed; the diagnostic view still looks for it. Getting it would need the Samsung Health Data SDK (feasibility A8); not verified that it exposes it. Never estimate it without the owner's OK.
+- **Minimum heart rate** is the minimum of the day's samples (Health Connect `BPM_MIN`).
+- **Sleep:** each session's stages (awake, light, deep, REM) add up exactly to the session's length. "Dormito (min)" = light + deep + REM.
+- **When Samsung writes:** sleep within minutes of waking; most other data the same day; about 1.5% of records after 04:00 of the next day, a few more than 24 h later. Food logged later for an earlier day gets a fixed time of that day (for example 20:00 for "Spuntino serale"), so it lands on the right day.
+- **The Sheet layout:**
+  - `Giorni`: Data, Stato, Passi, Kcal, Carboidrati, Grassi, Proteine, FC minima, Sonno, Perché da controllare, Aggiornato. The macro order is the owner's request.
+  - `Code.gs` `readAligned()` realigns an existing tab to the current columns by header name, so a layout change no longer needs the tabs deleted. Tested with a mock in node.
+- **Automatic sync, agreed with the owner, not built yet:** around 04:00, read the previous day and resend the last 3 days (upsert), so late writes are picked up. Android will not run it at an exact time; the app must be excluded from Samsung's battery "sleeping apps". Needs `READ_HEALTH_DATA_IN_BACKGROUND` (feasibility A5).
+- **Raw dump for debugging:** the dev build has "Esporta grezzi al PC" (`src/lib/rawdump.ts`). It posts every raw record of a month to a collector on the PC through `adb reverse` (port 18765; 8765 is taken on this PC). The release build never calls it. Keep the dump outside the repo and delete it after the analysis.
+
+### Prototype layout (2026-12-14)
+
+- `src/App.tsx`: the one screen with three cards: Health Connect permissions, the Sheet (link and Sincronizza), and Diagnosi.
+- `src/lib/health.ts`:
+  - permissions;
+  - daily rows from aggregate reads;
+  - sleep sessions from raw records, a night belonging to the day it ends;
+  - `diagnose()`, raw records per source app.
+- `src/lib/sheet.ts`: the link (parsed like meals-and-groceries) kept in expo-secure-store, and the POST to the script.
+- `src/lib/days.ts`: local-day helpers.
+- `apps-script/Code.gs`: `impostaCodice`, and `doPost`, which upserts the `Giorni` tab (key: date) and the `Sonno` tab (key: Health Connect record id). This Sheet layout is **provisional**.
+- Sync range: the first sync sends 30 days; later syncs go from 2 days before the last synced day to today.
+- Daily sleep: if Samsung Health wrote a session that night, only its sessions count. Otherwise all sources count.
+- Theme: quiete `gymBlue` as a placeholder. The app needs its own Quiete theme before v1.
+- Package: `io.github.ilgranz.healthtosheets`, with the debug variant `.dev` from `plugins/with-dev-variant.js`. Build as in meals-and-groceries: write `android/local.properties` with cmake 3.31.6, then `assembleRelease -PreactNativeArchitectures=arm64-v8a`.
+  - `npx expo prebuild` also deletes `android/local.properties`, so rewrite it after every prebuild.
+  - Do not pin `compileSdkVersion` to 36 as the react-native-health-connect docs suggest. Expo SDK 58 modules need 37, and the build fails with `checkReleaseAarMetadata`. `expo-build-properties` sets only `minSdkVersion: 26`. Most likely step 4 is the repo skeleton: `git init`, LICENSE, README, the Expo project, and the Apps Script file.
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Name | `health-to-sheets` | Chosen by the owner. "Samsung" and "Google" stay out of the name as a trademark precaution; the README may say "for Samsung Health" |
+| License | MIT | Chosen by the owner. It is compatible with every dependency found (see the feasibility report, C3) |
+| Where it runs | **Option A**: the Android app on the phone, plus an Apps Script web app inside the Sheet | Health Connect data is only reachable on the device; there is no Samsung cloud API (feasibility A1, A3). Apps Script needs no Google Cloud project and no OAuth client, so one prebuilt APK works for every user (B1 vs B2) |
+| Data source | Health Connect only | The Samsung Health Data SDK's EULA forbids redistributing its .aar, and it works without a partnership only in developer mode (feasibility A8). Stress, ECG, sleep score and energy score are not synced to Health Connect, so they are out of scope |
+| Older data | Request `READ_HEALTH_DATA_HISTORY` | Without it, reads stop at 30 days before the first grant (feasibility A4) |
+| Sync | Manual, one button. Incremental: the last few days plus everything since the last sync. Upsert by key, so a resync never duplicates rows | Health Connect has read rate limits whose numbers are not published (feasibility A6) |
+| Background sync | **Right after v1** (owner's choice, 2026-12-14). v1 is the button with correct numbers. Automatic periodic sync (complaint 3) is the next release, built once the numbers are confirmed right | Possible with `READ_HEALTH_DATA_IN_BACKGROUND` (feasibility A5) |
+| Distribution | GitHub Releases plus install from source or ADB. No Play Store for now | The Play Store costs $25 and needs a health apps declaration. Android developer verification is expected for Italy in 2027; ADB installs are exempt (feasibility C1, C2) |
+| Data in v1 | Chosen by the owner: **sleep** (each session with all its stages); **food**: daily total kcal, fat, protein and carbs only (no micronutrients); **steps**: daily total only; **heart rate**: daily resting and daily minimum | Owner's answer, 2026-12-14 |
+| Correctness first | Values must match what the Samsung Health app shows. Use Health Connect's aggregate reads (they merge sources by the app priority set in Health Connect) instead of summing raw records. Build a diagnostic view early that lists one day's raw records per source app, to find where wrong numbers come from. Acceptance test: several days compared by hand with the Samsung Health app | Complaint 1. The owner says the food data also looks a bit wrong inside Health Connect itself. If Samsung Health writes wrong values, no exporter can fix them; the diagnostic view tells the two cases apart |
+| Reusing other code | MIT code (c0t0ber/samsung-health-bridge, react-native-health-connect) may be reused with attribution. Copy nothing from GPL or AGPL repos, nor from repos without a license (teqxnology/healthexport, kopolot/hc-sheets-sync) | Feasibility C4 |
+
+### Stack: Expo (confirmed by the owner on 2026-12-14)
+
+The owner first said "Kotlin for the backend?". They also asked to use their React design system **quiete** (github.com/IlGranz/quiete, local copy in `D:\dev\quiete`). Checking quiete showed:
+
+- quiete is a **React Native (Expo)** design system: `quiete_native.tsx`, installed from a Git tag. It is not React for the web. The owner's other apps use it: `D:\dev\meals-and-groceries` (Expo SDK 58, RN 0.88.1) and `D:\dev\gym-tracker`.
+- A native Kotlin + Compose app could not use quiete; the UI would have to be rebuilt.
+- In option A there is no Kotlin backend. The "backend" is the Apps Script, which is JavaScript by force.
+
+Sources and rerunnable test: feasibility report section F (F1–F3), test T6.
+
+**Decided** (the owner answered "Sì, Expo"):
+- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **`github:IlGranz/quiete#v0.4.1`** (the first MIT-licensed tag). This is the same stack and build process as meals-and-groceries.
+- Health Connect access: `react-native-health-connect` 5.2.0 (MIT). Version 6.0.0 needs react-native ≥ 0.89, and the owner's stack is on 0.88. Version 5.2.0 has `READ_HEALTH_DATA_HISTORY` and `READ_HEALTH_DATA_IN_BACKGROUND`, and ships an Expo config plugin (`app.plugin.js`). Verified on 2026-12-14 with the npm registry and the GitHub API.
+- The Sheet side: Apps Script (JavaScript). Reuse the pattern of `D:\dev\meals-and-groceries\apps-script\Codice.gs`: a secret code created by an `impostaCodice` function, and a link the user pastes in the app.
+- Kotlin only if a custom native module turns out to be necessary.
+
+### Not decided yet (design work for a later step, done by the main model)
+
+- The Sheet's layout: tabs, columns, and the key used to upsert each row.
+- **Resting heart rate source.** Samsung's list of data synced to Health Connect has "Heart rate" but no resting heart rate (feasibility A2). That may be why Health Data Export only shows the minimum. Check with the diagnostic view whether any `RestingHeartRateRecord` exists. If none does, the only option is an estimate computed from heart-rate samples, such as the lowest sustained average during sleep. It must be labelled as an estimate, and it needs the owner's OK before it is built.
+
+### Open items for the owner
+
+1. **End-to-end test** phone → Apps Script → Sheet. It needs the owner's Google account to deploy a test script.
+
+Answered on 2026-12-14:
+- What does not work in Health Data Export: see "Why it exists".
+- Which data reaches Health Connect: the owner sees every category in Health Connect, but the food data looks a bit wrong there too.
+- Automatic sync: right after v1, not in it (see "Background sync").
+- quiete's license: the owner said yes to MIT. Done on 2026-12-14: LICENSE added, package.json set to `MIT` and version 0.4.1, commit 4569aae, tag `v0.4.1` pushed to github.com/IlGranz/quiete. Only those three files were committed; the owner's other uncommitted work in `D:\dev\quiete` was left untouched. Test T6 confirms it.
+
+## Facts to keep
+
+- The owner's phone, the apps that write to Health Connect on it, and how it is connected: see `CLAUDE.local.md`. Several apps write the same data types, so raw records can overlap; this is one more reason to use aggregates (feasibility A9, test T7).
+- Health Connect values **cannot be read from the PC**: adb only exposes metadata (feasibility A9). Investigating data problems needs the app's diagnostic view or the dev raw dump.
+- PC: Windows 11. Android SDK platforms 34–37, build-tools 36 and 37, JDK 25 (Android Studio's JBR). Gradle and AGP 9.x are in the Gradle cache.
+- Similar projects, all checked on 2026-12-14:
+  - c0t0ber/samsung-health-bridge: MIT, 0 stars, Google Cloud OAuth with `drive.file`, 5 data types.
+  - kopolot/hc-sheets-sync: no license, Apps Script.
+  - mcnaveen/health-connect-webhook: AGPL-3.0, 197 stars.
+
+  What sets health-to-sheets apart has to be stated in the README: no Google Cloud setup, one APK for everyone, more data types, an Italian UI and the Quiete design.
+
+## Style rules
+
+- **Language**: code, comments, docs, README, commit messages and PR text are in English. The app's UI is in Italian: informal "tu", sentence case, buttons start with a verb, no emoji.
+- **Commits and PRs**: no Claude attribution of any kind (no Co-Authored-By trailer, no "Generated with" line). The owner's global instructions require this.
+- **If the stack is Expo** (follow `D:\dev\meals-and-groceries\AGENTS.md`):
+  - Add packages with `npx expo install`.
+  - Before touching an Expo API, read the docs for the installed SDK version.
+  - `android/` is generated: configure it only through `app.json` and config plugins.
+  - Run lint and typecheck before calling a task done.
+  - Every color, space, radius and duration comes from Quiete tokens; no hard-coded values.
+- **Never commit**: Apps Script URLs, secret codes, health data, keystores, `local.properties`.
+- **Privacy**: health data only goes from the phone to the owner's own Sheet. No analytics, no third-party servers, and no logging of health values.
+- Keep sessions short. Read excerpts (Grep, or Read with offset and limit) instead of whole files when that is enough.
+- Work one step at a time. Do not start the next step until the owner says so.
+
+## Delegating to cheaper models
+
+Delegate only work whose correct result is obvious from a precise brief. Use a subagent (Agent tool, `model: "haiku"` or `"sonnet"`), or a separate session with a lighter `model`. Do not delegate work that is only a few tool calls: writing the brief costs more than doing it.
+
+**Haiku: mechanical work**
+- git status, commit and push (after the main model has checked the diff)
+- `adb install` of an APK that is already built
+- running lint, typecheck or the feasibility checks and reporting the output
+- copying or moving files, renaming files or identifiers
+- formatting
+
+**Sonnet: clear tasks that follow an existing pattern**
+- boilerplate that copies an existing file's pattern, for example a new data type mapping shaped like the ones already there
+- README or doc sections that describe behaviour already implemented
+- translating docs
+- Italian UI strings that follow the rules above
+- a small bug whose cause is already known
+
+**Never delegated: the main model does these itself**
+- architecture and the data model: the Sheet's tabs and columns (the contract between app and script), the sync and upsert algorithm, the choice of data types
+- security and privacy: the secret code and the Apps Script access settings, Health Connect permissions and the manifest, anything that handles health data or could leak it
+- design and UX decisions, and new screens
+- licensing and third-party code reuse
+- native build problems
+- anything this file does not already decide
+
+**Checking delegated work before accepting it**
+1. The brief names the files to touch, the exact change, and what "done" looks like. The subagent reports what it changed.
+2. Read the diff (`git diff`, or the files themselves) and confirm:
+   - no file outside the brief changed;
+   - no secret, URL or health data was added;
+   - for docs: the facts match the source, for example URL and row counts.
+3. Rerun the checks that apply: lint, typecheck, tests, and `tools/feasibility-checks.ps1` for docs that cite its tests.
+4. If it fails, fix it yourself or re-brief once. Do not loop. Tell the owner what was delegated and that it was checked.

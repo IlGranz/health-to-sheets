@@ -1,0 +1,145 @@
+/**
+ * health-to-sheets: receives the data sent by the phone app and writes it into this Google Sheet.
+ *
+ * Setup (once):
+ *  1. In your Sheet: Extensions > Apps Script. Delete what is there and paste this whole file. Save.
+ *  2. Deploy > New deployment > type "Web app". Execute as: "Me". Who has access: "Anyone".
+ *     Deploy and authorize. ("Anyone" lets the phone reach the script without a Google login;
+ *     nothing is read or written without the secret code made in step 4.)
+ *  3. Copy the web app URL (it ends in /exec) into WEB_APP_URL below and save.
+ *  4. Pick "impostaCodice" in the toolbar and press Run. The execution log shows a link: copy it,
+ *     open the app and tap "Incolla e collega". Do not share the link: it holds the secret code.
+ *
+ * Every sync replaces the rows it sends (same day, same sleep session), so syncing again never
+ * duplicates anything. Rows the app does not send are left alone.
+ */
+
+// Web app URL: Deploy > Manage deployments > URL (ends in /exec).
+const WEB_APP_URL = '';
+
+// Tabs and columns: [key sent by the app, column header]. The first column is the row's key.
+const TABS = {
+  days: {
+    name: 'Giorni',
+    sortBy: 'date',
+    columns: [
+      ['date', 'Data'], ['status', 'Stato'], ['steps', 'Passi'], ['kcal', 'Kcal'], ['carbs_g', 'Carboidrati (g)'], ['fat_g', 'Grassi (g)'],
+      ['protein_g', 'Proteine (g)'], ['min_hr', 'FC minima'], ['sleep_min', 'Sonno (min)'],
+      ['gaps', 'Perché da controllare'], ['updated', 'Aggiornato'],
+    ],
+  },
+  nights: {
+    name: 'Sonno',
+    sortBy: 'start',
+    columns: [
+      ['id', 'ID'], ['night', 'Notte'], ['start', 'Inizio'], ['end', 'Fine'], ['asleep_min', 'Dormito (min)'],
+      ['awake_min', 'Sveglio (min)'], ['light_min', 'Leggero (min)'], ['deep_min', 'Profondo (min)'], ['rem_min', 'REM (min)'],
+      ['source', 'Fonte'], ['updated', 'Aggiornato'],
+    ],
+  },
+};
+
+/* ---------- run by hand ---------- */
+
+function impostaCodice() {
+  const codice = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+  PropertiesService.getScriptProperties().setProperty('CODICE', codice);
+  const url = WEB_APP_URL || ScriptApp.getService().getUrl();
+  if (!url || /\/dev$/.test(url)) {
+    Logger.log('Prima fai "Esegui il deployment > Nuovo deployment" come App web, copia in WEB_APP_URL l\'indirizzo che finisce con /exec, salva ed esegui di nuovo impostaCodice.');
+    return;
+  }
+  const chiave = Utilities.base64EncodeWebSafe(JSON.stringify({ u: url, c: codice }));
+  Logger.log('Copia questo link e incollalo nell\'app con «Incolla e collega» (non condividerlo con altri):');
+  Logger.log('healthtosheets://collega#collega=' + chiave);
+}
+
+/* ---------- requests from the app ---------- */
+
+function doPost(e) {
+  let body = {};
+  try { body = JSON.parse(e.postData.contents); } catch (err) { return risposta({ ok: false, errore: 'richiesta' }); }
+  const codice = PropertiesService.getScriptProperties().getProperty('CODICE');
+  if (!codice || body.codice !== codice) return risposta({ ok: false, errore: 'codice' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const days = upsert(TABS.days, Array.isArray(body.days) ? body.days : []);
+    const nights = upsert(TABS.nights, Array.isArray(body.nights) ? body.nights : []);
+    return risposta({ ok: true, scritti: { days: days, nights: nights } });
+  } catch (err) {
+    return risposta({ ok: false, errore: String((err && err.message) || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function doGet() {
+  return risposta({ ok: true, messaggio: 'health-to-sheets è attivo.' });
+}
+
+function risposta(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ---------- writing ---------- */
+
+/** The tab's data rows, rearranged to the current columns by matching header names. A tab written
+ *  by an older version of this script (columns added, moved or removed) is rewritten in the new
+ *  layout instead of getting values in the wrong columns. Old columns with no match are dropped. */
+function readAligned(sh, tab) {
+  const headers = tab.columns.map(function (c) { return c[1]; });
+  const lastRow = sh.getLastRow();
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const old = sh.getRange(1, 1, Math.max(lastRow, 1), lastCol).getValues();
+  const oldHeaders = old[0].map(String);
+  if (oldHeaders.join('\u0001') === headers.join('\u0001')) return old.slice(1);
+  const from = headers.map(function (h) { return oldHeaders.indexOf(h); });
+  const rows = old.slice(1).map(function (r) {
+    return from.map(function (i) { return i < 0 ? '' : r[i]; });
+  });
+  sh.clearContents();
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  return rows;
+}
+
+function sheetFor(tab) {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(tab.name);
+  if (!sh) sh = ss.insertSheet(tab.name);
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(tab.columns.map(function (c) { return c[1]; }));
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, tab.columns.length).setFontWeight('bold');
+    // The key column stays plain text, so "2026-12-14" is matched as written.
+    sh.getRange('A:A').setNumberFormat('@');
+  }
+  return sh;
+}
+
+/** Replaces the rows whose key is already there, appends the others, then sorts the tab. */
+function upsert(tab, rows) {
+  if (!rows.length) return 0;
+  const sh = sheetFor(tab);
+  const keys = tab.columns.map(function (c) { return c[0]; });
+  const width = keys.length;
+  const existing = readAligned(sh, tab);
+  const index = {};
+  existing.forEach(function (r, i) { index[String(r[0])] = i; });
+  const now = new Date();
+  rows.forEach(function (row) {
+    const values = keys.map(function (k) {
+      if (k === 'updated') return now;
+      const v = row[k];
+      return v === null || v === undefined ? '' : v;
+    });
+    const key = String(values[0]);
+    if (key in index) existing[index[key]] = values;
+    else { index[key] = existing.length; existing.push(values); }
+  });
+  const range = sh.getRange(2, 1, existing.length, width);
+  range.setValues(existing);
+  // Sheets' own sort, so dates already in the tab and dates just written compare the same way.
+  range.sort({ column: keys.indexOf(tab.sortBy) + 1, ascending: true });
+  return rows.length;
+}
