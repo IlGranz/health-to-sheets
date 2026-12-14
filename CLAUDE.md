@@ -20,10 +20,10 @@ Why it exists: the owner uses "Health Data Export" (`com.teqxnology.healthdataex
 | 2. Decisions (where it runs, language, name, license) | **Done** (2026-12-14): see "Decisions" |
 | 3. Project folder and this memory file | **Done** (2026-12-14) |
 | 4. Quick prototype ("rush v1" to learn what works) | **Done** (2026-12-14). Built: reading data, the diagnostic view, the Sync button, the Apps Script, the gap flags. Tested end to end on the owner's phone and Sheet |
-| 5. Automatic daily sync | **Built and tested with a forced run** (2026-12-14). Waiting for the owner's check after the first real night. Not committed |
+| 5. Automatic daily sync | **Built and tested with a forced run** (2026-12-14). Waiting for the owner's check after the first real night. Committed (d0f79fa) |
 | 6. Own look (Quiete theme `health`, three pages) | **Done and approved by the owner** (2026-12-14). Quiete v0.4.2 published; the app's changes are committed |
 
-**Next step**: the owner checks the first night of automatic sync (see "Automatic daily sync" below). Then a commit, when the owner asks for it.
+**Next step**: the owner checks the first night of automatic sync (see "Automatic daily sync" below). Everything so far is committed and pushed to github.com/IlGranz/health-to-sheets (public).
 
 Owner-specific findings, with real values, dates and the owner's own Sheets, are in `CLAUDE.local.md`. Claude Code loads it automatically; it is gitignored because this repo is public. Read it too.
 
