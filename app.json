@@ -57,7 +57,15 @@
         }
       ],
       "./plugins/with-dev-variant",
-      "expo-background-task"
+      "expo-background-task",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/adaptive-icon.png",
+          "imageWidth": 200,
+          "backgroundColor": "#0d1514"
+        }
+      ]
     ]
   }
 }
