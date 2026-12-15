@@ -8,9 +8,9 @@ import * as Clipboard from 'expo-clipboard';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { StatusBar } from 'expo-status-bar';
 import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
-import { AppState, ScrollView, Text, View, type ScrollViewInstance } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
+import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   QBreathe, QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QSkeleton, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
@@ -87,53 +87,42 @@ function Attesa({ children }: { children: string }) {
   );
 }
 
-/** The Page move for tabs: the new tab slides 24px in from the side of its tab while it fades in
- *  (dur-slow, ease-soft), and the old one leaves the other way, faster (dur-slow x 0.6, ease-exit).
- *  Reduced motion: a dur-quick fade of the new tab only. The old tab is drawn on top of the new one
- *  while it leaves, so the scroll content keeps the new tab's height. */
+/** The Page move for tabs, the same one Gym and Meals get from Quiete's tab navigator: every page is
+ *  its own scene with its own scroll, all kept mounted, and one position (the page index, animated
+ *  over dur-slow with ease-soft) drives them all. A scene's progress is -1 left of the active page,
+ *  0 on it, 1 right of it: it slides 24px toward the side of its tab and is gone by the halfway
+ *  point, so the old page is out before the new one shows and nothing is rebuilt or re-measured.
+ *  Reduced motion: a dur-quick fade, no slide. */
 const PAGE_SHIFT = 24;
-function Pagina({ children, dir, enter }: { children: React.ReactNode; dir: number; enter: boolean }) {
-  const { reduce } = useQ();
-  const v = useSharedValue(enter ? 0 : 1);
-  useEffect(() => {
-    if (enter) v.value = withTiming(1, { duration: reduce ? qTokens.duration.quick : qTokens.duration.slow, easing: qEase.soft });
-  }, [enter, reduce, v]);
-  const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: reduce ? 0 : dir * PAGE_SHIFT * (1 - v.value) }] }));
-  return <Animated.View style={[{ gap: S[5] }, a]}>{children}</Animated.View>;
+function Scena({ i, pos, reduce, children }: { i: number; pos: SharedValue<number>; reduce: boolean; children: React.ReactNode }) {
+  const a = useAnimatedStyle(() => {
+    const p = i - pos.value;
+    const clamped = Math.max(-1, Math.min(1, p));
+    const opacity = reduce ? Math.max(0, 1 - Math.abs(clamped)) : Math.max(0, 1 - Math.abs(clamped) * 2);
+    return { opacity, transform: [{ translateX: reduce ? 0 : clamped * PAGE_SHIFT }] };
+  });
+  return <Animated.View style={[StyleSheet.absoluteFill, a]}>{children}</Animated.View>;
 }
-/** The old tab leaves alone: it fades out (dur-slow x 0.5) and only then the new tab is mounted,
- *  so the two never overlap. Its own position is in the flow, so nothing jumps. */
-function PaginaUscente({ children, dir }: { children: React.ReactNode; dir: number }) {
-  const v = useSharedValue(1);
-  useEffect(() => {
-    v.value = withTiming(0, { duration: qTokens.duration.slow * 0.5, easing: qEase.exit });
-  }, [v]);
-  const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: dir * PAGE_SHIFT * (1 - v.value) }] }));
-  return (
-    <Animated.View pointerEvents="none" style={[{ gap: S[5] }, a]}>
-      {children}
-    </Animated.View>
-  );
-}
-function Pagine({ index, pages }: { index: number; pages: React.ReactNode[] }) {
+function Pagine({ index, pages, insets }: { index: number; pages: React.ReactNode[]; insets: { top: number; bottom: number } }) {
   const { reduce } = useQ();
-  const [st, setSt] = useState<{ shown: number; dir: number; entered: boolean }>({ shown: index, dir: 1, entered: false });
-  const leaving = st.shown !== index;
-  // The new tab comes from the side of its tab: a tab to the right enters from the right.
-  const dirNext = index > st.shown ? 1 : -1;
+  const pos = useSharedValue(index);
   useEffect(() => {
-    if (!leaving) return;
-    const show = () => setSt({ shown: index, dir: dirNext, entered: true });
-    if (reduce) { show(); return; }
-    const t = setTimeout(show, qTokens.duration.slow * 0.5);
-    return () => clearTimeout(t);
-  }, [leaving, index, dirNext, reduce]);
-  if (leaving && !reduce) {
-    return <PaginaUscente key={`out${st.shown}`} dir={-dirNext}>{pages[st.shown]}</PaginaUscente>;
-  }
+    pos.value = withTiming(index, reduce ? { duration: qTokens.duration.quick, easing: Easing.linear } : { duration: qTokens.duration.slow, easing: qEase.soft });
+  }, [index, reduce, pos]);
   return (
-    <View style={{ gap: S[5] }}>
-      <Pagina key={st.shown} dir={st.dir} enter={st.entered}>{pages[st.shown]}</Pagina>
+    <View style={{ flex: 1 }}>
+      {pages.map((page, i) => (
+        <Scena key={i} i={i} pos={pos} reduce={reduce}>
+          <ScrollView
+            style={{ flex: 1 }}
+            pointerEvents={i === index ? 'auto' : 'none'}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
+          >
+            {page}
+          </ScrollView>
+        </Scena>
+      ))}
     </View>
   );
 }
@@ -150,7 +139,6 @@ function Riga({ label, level, state }: { label: string; level: Level; state: str
 
 function Schermata() {
   const insets = useSafeAreaInsets();
-  const scroll = useRef<ScrollViewInstance>(null);
   const [page, setPage] = useState(0);
   const [health, setHealth] = useState<HealthState | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -297,7 +285,6 @@ function Schermata() {
 
   const vai = (i: number) => {
     setPage(i);
-    scroll.current?.scrollTo({ y: 0, animated: false });
   };
 
   const sincronizzaPage = (
@@ -460,14 +447,7 @@ function Schermata() {
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <ScrollView
-        ref={scroll}
-        style={{ flex: 1 }}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
-      >
-        <Pagine index={page} pages={[sincronizzaPage, impostazioniPage, diagnosiPage]} />
-      </ScrollView>
+      <Pagine index={page} pages={[sincronizzaPage, impostazioniPage, diagnosiPage]} insets={insets} />
       <QTopBar title={titles[page]} topInset={insets.top} />
       <QFloatingTabBar iconOnly bottomInset={insets.bottom} items={TABS} index={page} onChange={vai} />
     </View>
