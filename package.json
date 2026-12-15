@@ -32,7 +32,7 @@
     "expo-system-ui": "~58.0.7",
     "expo-task-manager": "~58.0.15",
     "lucide-react-native": "^1.91.0",
-    "quiete": "github:IlGranz/quiete#36e543d4e0a98b7dfcb3c7d942e2bcb31fb15185",
+    "quiete": "github:IlGranz/quiete#e4d6909e803a6e7a1507f43b2b41894dcc3ea1f5",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-health-connect": "5.2.0",
