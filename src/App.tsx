@@ -116,14 +116,27 @@ function Attesa({ children }: { children: string }) {
  *  point, so the old page is out before the new one shows and nothing is rebuilt or re-measured.
  *  Reduced motion: a dur-quick fade, no slide. */
 const PAGE_SHIFT = 24;
-function Scena({ i, pos, reduce, children }: { i: number; pos: SharedValue<number>; reduce: boolean; children: React.ReactNode }) {
+function Scena({ i, active, pos, reduce, children }: { i: number; active: boolean; pos: SharedValue<number>; reduce: boolean; children: React.ReactNode }) {
   const a = useAnimatedStyle(() => {
     const p = i - pos.value;
     const clamped = Math.max(-1, Math.min(1, p));
     const opacity = reduce ? Math.max(0, 1 - Math.abs(clamped)) : Math.max(0, 1 - Math.abs(clamped) * 2);
     return { opacity, transform: [{ translateX: reduce ? 0 : clamped * PAGE_SHIFT }] };
   });
-  return <Animated.View style={[StyleSheet.absoluteFill, a]}>{children}</Animated.View>;
+  // Every scene fills the screen and the last one lies on top, so an inactive scene must let touches
+  // through and stay out of the screen reader. This goes on the scene's own View: Android's
+  // ScrollView ignores pointerEvents, and with it on the ScrollView the invisible Diagnosi page
+  // took every tap meant for the other two.
+  return (
+    <Animated.View
+      style={[StyleSheet.absoluteFill, a]}
+      pointerEvents={active ? 'auto' : 'none'}
+      accessibilityElementsHidden={!active}
+      importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+    >
+      {children}
+    </Animated.View>
+  );
 }
 function Pagine({ index, pages, insets }: { index: number; pages: React.ReactNode[]; insets: { top: number; bottom: number } }) {
   const { reduce } = useQ();
@@ -134,10 +147,9 @@ function Pagine({ index, pages, insets }: { index: number; pages: React.ReactNod
   return (
     <View style={{ flex: 1 }}>
       {pages.map((page, i) => (
-        <Scena key={i} i={i} pos={pos} reduce={reduce}>
+        <Scena key={i} i={i} active={i === index} pos={pos} reduce={reduce}>
           <ScrollView
             style={{ flex: 1 }}
-            pointerEvents={i === index ? 'auto' : 'none'}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
           >
