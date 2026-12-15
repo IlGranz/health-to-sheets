@@ -102,33 +102,39 @@ function Pagina({ children, dir, enter }: { children: React.ReactNode; dir: numb
   const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: reduce ? 0 : dir * PAGE_SHIFT * (1 - v.value) }] }));
   return <Animated.View style={[{ gap: S[5] }, a]}>{children}</Animated.View>;
 }
+/** The old tab leaves alone: it fades out (dur-slow x 0.5) and only then the new tab is mounted,
+ *  so the two never overlap. Its own position is in the flow, so nothing jumps. */
 function PaginaUscente({ children, dir }: { children: React.ReactNode; dir: number }) {
   const v = useSharedValue(1);
   useEffect(() => {
-    v.value = withTiming(0, { duration: qTokens.duration.slow * 0.6, easing: qEase.exit });
+    v.value = withTiming(0, { duration: qTokens.duration.slow * 0.5, easing: qEase.exit });
   }, [v]);
   const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: dir * PAGE_SHIFT * (1 - v.value) }] }));
   return (
-    <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: 0, left: 0, right: 0, gap: S[5] }, a]}>
+    <Animated.View pointerEvents="none" style={[{ gap: S[5] }, a]}>
       {children}
     </Animated.View>
   );
 }
 function Pagine({ index, pages }: { index: number; pages: React.ReactNode[] }) {
   const { reduce } = useQ();
-  const [state, setState] = useState<{ cur: number; prev: number | null }>({ cur: index, prev: null });
-  if (state.cur !== index) setState({ cur: index, prev: state.cur });
-  useEffect(() => {
-    if (state.prev === null) return;
-    const t = setTimeout(() => setState((s) => (s.cur === index ? { cur: s.cur, prev: null } : s)), qTokens.duration.slow);
-    return () => clearTimeout(t);
-  }, [state.prev, index]);
+  const [st, setSt] = useState<{ shown: number; dir: number; entered: boolean }>({ shown: index, dir: 1, entered: false });
+  const leaving = st.shown !== index;
   // The new tab comes from the side of its tab: a tab to the right enters from the right.
-  const dir = state.prev === null ? 1 : index > state.prev ? 1 : -1;
+  const dirNext = index > st.shown ? 1 : -1;
+  useEffect(() => {
+    if (!leaving) return;
+    const show = () => setSt({ shown: index, dir: dirNext, entered: true });
+    if (reduce) { show(); return; }
+    const t = setTimeout(show, qTokens.duration.slow * 0.5);
+    return () => clearTimeout(t);
+  }, [leaving, index, dirNext, reduce]);
+  if (leaving && !reduce) {
+    return <PaginaUscente key={`out${st.shown}`} dir={-dirNext}>{pages[st.shown]}</PaginaUscente>;
+  }
   return (
     <View style={{ gap: S[5] }}>
-      <Pagina key={index} dir={dir} enter={state.prev !== null}>{pages[index]}</Pagina>
-      {state.prev !== null && !reduce ? <PaginaUscente key={`out${state.prev}`} dir={-dir}>{pages[state.prev]}</PaginaUscente> : null}
+      <Pagina key={st.shown} dir={st.dir} enter={st.entered}>{pages[st.shown]}</Pagina>
     </View>
   );
 }
