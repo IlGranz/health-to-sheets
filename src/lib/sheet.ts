@@ -8,6 +8,7 @@ export type Link = { u: string; c: string };
 
 const KEY_LINK = 'link';
 const KEY_LAST = 'lastSync';
+const KEY_SENT = 'lastSent';
 
 /** Reads the link printed by impostaCodice out of any pasted text. */
 export function parseLink(text: string): Link | null {
@@ -30,11 +31,26 @@ export const saveLink = (l: Link) => SecureStore.setItemAsync(KEY_LINK, JSON.str
 export async function forgetLink() {
   await SecureStore.deleteItemAsync(KEY_LINK);
   await SecureStore.deleteItemAsync(KEY_LAST);
+  await SecureStore.deleteItemAsync(KEY_SENT);
 }
 
 /** The last day already sent ("2026-12-14"), or null before the first sync. */
 export const loadLastSync = () => SecureStore.getItemAsync(KEY_LAST);
 export const saveLastSync = (key: string) => SecureStore.setItemAsync(KEY_LAST, key);
+
+/** When the last successful send happened ("2026-12-15 07:12", local time) and who started it. This is
+ *  not the data's coverage: that is `loadLastSync`, the last day the Sheet holds. */
+export type LastSent = { at: string; how: 'manual' | 'auto' };
+export async function loadLastSent(): Promise<LastSent | null> {
+  try {
+    const v = await SecureStore.getItemAsync(KEY_SENT);
+    const o = v ? JSON.parse(v) : null;
+    return o && typeof o.at === 'string' && (o.how === 'manual' || o.how === 'auto') ? o : null;
+  } catch {
+    return null;
+  }
+}
+export const saveLastSent = (s: LastSent) => SecureStore.setItemAsync(KEY_SENT, JSON.stringify(s));
 
 /** Why a send failed: no answer at all (network or script down), the secret code, or anything else. */
 export type SheetErrorKind = 'unreachable' | 'code' | 'sheet';
