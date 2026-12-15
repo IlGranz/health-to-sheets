@@ -13,7 +13,9 @@
  * Every sync replaces the rows it sends (same day, same sleep session), so syncing again never
  * duplicates anything. Rows the app does not send are left alone, and so are the columns it leaves
  * out of a row (data it has no permission to read). A day whose Stato is "completo", or anything
- * you typed there yourself, is never set back to "da controllare".
+ * you typed there yourself, is never set back to "da controllare". A day where you change a value by
+ * hand becomes "verificato" by itself, and syncs no longer touch any cell of it; empty its Stato
+ * to let the app write it again.
  */
 
 // Web app URL: Deploy > Manage deployments > URL (ends in /exec).
@@ -76,6 +78,32 @@ function doPost(e) {
   }
 }
 
+/** Runs by itself when the owner edits the Sheet by hand (Google's simple trigger; the script's own
+ *  writes do not fire it). A value changed by hand in a day of "Giorni" sets that day's Stato to
+ *  "verificato", so later syncs leave the whole row alone. Editing Stato itself changes nothing else. */
+function onEdit(e) {
+  if (!e || !e.range) return;
+  const sh = e.range.getSheet();
+  if (sh.getName() !== TABS.days.name) return;
+  const headers = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(String);
+  const statusCol = headers.indexOf('Stato') + 1;
+  const ignore = ['Stato', 'Aggiornato'];
+  if (!statusCol) return;
+  const firstCol = e.range.getColumn();
+  let valueEdited = false;
+  for (let c = firstCol; c < firstCol + e.range.getNumColumns(); c++) {
+    if (ignore.indexOf(headers[c - 1]) < 0) valueEdited = true;
+  }
+  if (!valueEdited) return;
+  const firstRow = Math.max(e.range.getRow(), 2);
+  const lastRow = e.range.getRow() + e.range.getNumRows() - 1;
+  for (let r = firstRow; r <= lastRow; r++) {
+    const cell = sh.getRange(r, statusCol);
+    if (!String(sh.getRange(r, 1).getValue()).trim()) continue; // no date: not a day row
+    if (STATI_APP.indexOf(statoDi(cell.getValue())) >= 0) cell.setValue(VERIFICATO);
+  }
+}
+
 function doGet() {
   return risposta({ ok: true, messaggio: 'health-to-sheets è attivo.' });
 }
@@ -125,6 +153,15 @@ function sheetFor(tab) {
  *  (Samsung writes late, never deletes), so a day the app found complete stays complete anyway. */
 const STATO_DELL_APP = ['', 'da controllare', 'giornata in corso'];
 
+/** Stato of a day the owner corrected by hand. The app never changes any cell of such a row. To
+ *  let the app write the day again, empty its Stato. */
+const VERIFICATO = 'verificato';
+
+/** Every Stato the app writes itself. Any other word in Stato locks the whole row. */
+const STATI_APP = STATO_DELL_APP.concat(['completo']);
+
+const statoDi = function (v) { return String(v).trim().toLowerCase(); };
+
 /** Replaces the rows whose key is already there, appends the others, then sorts the tab. */
 function upsert(tab, rows) {
   if (!rows.length) return 0;
@@ -139,8 +176,10 @@ function upsert(tab, rows) {
   rows.forEach(function (row) {
     const key = String(row[keys[0]]);
     const old = key in index ? existing[index[key]] : null;
+    // A day corrected by hand ("verificato", or any word of the owner's in Stato): left as it is.
+    if (old && statusAt >= 0 && STATI_APP.indexOf(statoDi(old[statusAt])) < 0) return;
     // A day marked complete or checked (by the app or by hand) keeps its Stato and its reason.
-    const keepStatus = !!old && statusAt >= 0 && STATO_DELL_APP.indexOf(String(old[statusAt]).trim().toLowerCase()) < 0;
+    const keepStatus = !!old && statusAt >= 0 && STATO_DELL_APP.indexOf(statoDi(old[statusAt])) < 0;
     const values = keys.map(function (k, i) {
       if (k === 'updated') return now;
       if (keepStatus && (k === 'status' || k === 'gaps')) return old[i];

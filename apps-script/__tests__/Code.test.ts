@@ -10,6 +10,7 @@ type Cell = unknown;
 class FakeSheet {
   rows: Cell[][] = [];
   constructor(readonly name: string) {}
+  getName() { return this.name; }
   getLastRow() { return this.rows.length; }
   getLastColumn() { return Math.max(0, ...this.rows.map((r) => r.length)); }
   appendRow(r: Cell[]) { this.rows.push([...r]); }
@@ -21,6 +22,13 @@ class FakeSheet {
     const r0 = row - 1;
     const c0 = col - 1;
     const range = {
+      getSheet: () => sh,
+      getRow: () => row,
+      getColumn: () => col,
+      getNumRows: () => nRows,
+      getNumColumns: () => nCols,
+      getValue: () => sh.rows[r0]?.[c0] ?? '',
+      setValue: (x: Cell) => { sh.rows[r0] = sh.rows[r0] ?? []; sh.rows[r0][c0] = x; return range; },
       getValues: () => Array.from({ length: nRows }, (_, i) => Array.from({ length: nCols }, (_, j) => sh.rows[r0 + i]?.[c0 + j] ?? '')),
       setValues: (v: Cell[][]) => {
         v.forEach((line, i) => {
@@ -54,8 +62,13 @@ function load() {
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
   });
   runInContext(readFileSync(join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+  const edit = (sheet: string, row: number, col: number, value: Cell, nRows = 1, nCols = 1) => {
+    const sh = sheets.get(sheet)!;
+    sh.rows[row - 1][col - 1] = value; // what the owner typed
+    (ctx.onEdit as (e: object) => void)({ range: sh.getRange(row, col, nRows, nCols) });
+  };
   const post = (body: object) => (ctx.doPost as (e: object) => { ok: boolean; errore?: string })({ postData: { contents: JSON.stringify(body) } });
-  return { sheets, post };
+  return { sheets, post, edit };
 }
 
 const day = (date: string, more: object = {}) => ({ date, status: 'completo', gaps: '', steps: 1000, kcal: 2000, carbs_g: 200, fat_g: 70, protein_g: 120, min_hr: 50, sleep_min: 420, ...more });
@@ -117,6 +130,41 @@ describe('Code.gs', () => {
     post({ codice: 'segreto', days: [day('2026-12-10', { status: 'giornata in corso' }), day('2026-12-11', { status: 'da controllare', gaps: 'x' })] });
     post({ codice: 'segreto', days: [day('2026-12-10', { status: 'da controllare', gaps: 'y' }), day('2026-12-11')] });
     expect(giorni(sheets).map((r) => [r.Stato, r['Perché da controllare']])).toEqual([['da controllare', 'y'], ['completo', '']]);
+  });
+
+  it('a value changed by hand makes the day "verificato", and syncs leave that row alone', () => {
+    const { post, sheets, edit } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10', { status: 'da controllare', gaps: 'x' }), day('2026-12-11')] });
+    const head = sheets.get('Giorni')!.rows[0];
+    edit('Giorni', 2, head.indexOf('Passi') + 1, 9999);
+    expect(giorni(sheets)[0]).toMatchObject({ Stato: 'verificato', Passi: 9999 });
+    post({ codice: 'segreto', days: [day('2026-12-10', { steps: 100, kcal: 1 }), day('2026-12-11', { steps: 200 })] });
+    const rows = giorni(sheets);
+    expect(rows[0]).toMatchObject({ Stato: 'verificato', Passi: 9999, Kcal: 2000, 'Perché da controllare': 'x' });
+    expect(rows[1]).toMatchObject({ Stato: 'completo', Passi: 200 });
+  });
+
+  it('any word of the owner\'s in Stato locks the row; an empty Stato lets the app write it again', () => {
+    const { post, sheets, edit } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10')] });
+    const statoCol = sheets.get('Giorni')!.rows[0].indexOf('Stato') + 1;
+    edit('Giorni', 2, statoCol, 'Controllato');
+    post({ codice: 'segreto', days: [day('2026-12-10', { steps: 5 })] });
+    expect(giorni(sheets)[0]).toMatchObject({ Stato: 'Controllato', Passi: 1000 });
+    edit('Giorni', 2, statoCol, '');
+    expect(giorni(sheets)[0].Stato).toBe('');
+    post({ codice: 'segreto', days: [day('2026-12-10', { steps: 5 })] });
+    expect(giorni(sheets)[0]).toMatchObject({ Stato: 'completo', Passi: 5 });
+  });
+
+  it('edits in other tabs, in the header or in Aggiornato do not lock anything', () => {
+    const { post, sheets, edit } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10')], nights: [{ id: 'n1', night: '2026-12-10', start: '2026-12-10 00:00' }] });
+    const head = sheets.get('Giorni')!.rows[0];
+    edit('Giorni', 2, head.indexOf('Aggiornato') + 1, 'ieri');
+    edit('Giorni', 1, head.indexOf('Passi') + 1, 'Passi');
+    edit('Sonno', 2, 5, 400);
+    expect(giorni(sheets)[0].Stato).toBe('completo');
   });
 
   it('realigns a tab written with an older column order by header name', () => {
