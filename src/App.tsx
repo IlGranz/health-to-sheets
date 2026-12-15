@@ -235,7 +235,8 @@ function Schermata() {
   const sincronizzaPage = (
     <>
       <QCard>
-        <Testata title="Foglio Google" level={overall} state={overallState} />
+        <QLabel>Foglio Google</QLabel>
+        <Text style={[qText.title1, { color: LEVEL_COLOR[overall] }]}>{overallState}</Text>
         <Pezzo show={!!link}>
           <Testo>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
         </Pezzo>
@@ -246,7 +247,7 @@ function Schermata() {
           <Testo danger>{last && !last.ok ? `Automatica non riuscita ${when(last.at)}. ${last.reason}` : ''}</Testo>
         </Pezzo>
         <Pezzo show={!!link}>
-          <QLoadingButton label="Sincronizza" doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
+          <QLoadingButton block label="Sincronizza" doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
         </Pezzo>
         <QUnfold show={!!link && !!progress} style={{ paddingTop: S[2] }}>
           <Text style={[qText.body, { color: C.inkMuted, textAlign: 'center' }]}>{progress}</Text>
