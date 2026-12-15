@@ -21,7 +21,7 @@ Why it exists: the owner uses "Health Data Export" (`com.teqxnology.healthdataex
 | 3. Project folder and this memory file | **Done** (2026-12-14) |
 | 4. Quick prototype ("rush v1" to learn what works) | **Done** (2026-12-14). Built: reading data, the diagnostic view, the Sync button, the Apps Script, the gap flags. Tested end to end on the owner's phone and Sheet |
 | 5. Automatic daily sync | **Built and tested with a forced run** (2026-12-14). Waiting for the owner's check after the first real night. Committed (d0f79fa) |
-| 6. Own look (Quiete theme `health`, three pages) | **Done and approved by the owner** (2026-12-14). Quiete v0.4.2 published; the app's changes are committed |
+| 6. Own look (Quiete theme `health`, three pages) | **Done and approved by the owner** (2026-12-14). Quiete v0.4.2 published; the app's changes are committed. Recolored to the dark "Fondale" palette on 2026-12-15 (Quiete v0.5.0) |
 
 **Next step**: the owner checks the first night of automatic sync (see "Automatic daily sync" below). Everything so far is committed and pushed to github.com/IlGranz/health-to-sheets (public).
 
@@ -75,7 +75,7 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 - `apps-script/Code.gs`: `impostaCodice`, and `doPost`, which upserts the `Giorni` tab (key: date) and the `Sonno` tab (key: Health Connect record id). This Sheet layout is **provisional**.
 - Sync range: the first sync sends 30 days; later syncs go from 2 days before the last synced day to today.
 - Daily sleep: if Samsung Health wrote a session that night, only its sessions count. Otherwise all sources count.
-- Theme: Quiete's own `health` theme (light, misty grey-green, teal accent #2e6e69), added in Quiete v0.4.2 on 2026-12-14 and chosen by the owner among three proposals. `app.json` `userInterfaceStyle` is `light`.
+- Theme: Quiete's own `health` theme. First version (Quiete v0.4.2, 2026-12-14): light, misty grey-green, teal accent #2e6e69. On 2026-12-15 the owner kept the teal but found the other colors too close to Pasti e spesa, and chose "Fondale" among three palettes: dark, deep sea green-black `#0d1514`, light teal accent `#6cc3b8`, pastel status colors (Quiete v0.5.0). `app.json` `userInterfaceStyle` is `dark`, `backgroundColor` `#0d1514`, and the status bar is `light`.
 - Package: `io.github.ilgranz.healthtosheets`, with the debug variant `.dev` from `plugins/with-dev-variant.js`. Build as in meals-and-groceries: write `android/local.properties` with cmake 3.31.6, then `assembleRelease -PreactNativeArchitectures=arm64-v8a`.
   - `npx expo prebuild` also deletes `android/local.properties`, so rewrite it after every prebuild.
   - Do not pin `compileSdkVersion` to 36 as the react-native-health-connect docs suggest. Expo SDK 58 modules need 37, and the build fails with `checkReleaseAarMetadata`. `expo-build-properties` sets only `minSdkVersion: 26`. Most likely step 4 is the repo skeleton: `git init`, LICENSE, README, the Expo project, and the Apps Script file.
@@ -107,7 +107,7 @@ The owner first said "Kotlin for the backend?". They also asked to use their Rea
 Sources and rerunnable test: feasibility report section F (F1–F3), test T6.
 
 **Decided** (the owner answered "Sì, Expo"):
-- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **`github:IlGranz/quiete#v0.4.2`** (v0.4.1 was the first MIT-licensed tag; v0.4.2 adds the `health` theme and the Unfold move). This is the same stack and build process as meals-and-groceries.
+- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **`github:IlGranz/quiete#v0.5.0`** (v0.4.1 was the first MIT-licensed tag; v0.4.2 adds the `health` theme and the Unfold move; v0.5.0 makes `health` dark). This is the same stack and build process as meals-and-groceries.
 - Health Connect access: `react-native-health-connect` 5.2.0 (MIT). Version 6.0.0 needs react-native ≥ 0.89, and the owner's stack is on 0.88. Version 5.2.0 has `READ_HEALTH_DATA_HISTORY` and `READ_HEALTH_DATA_IN_BACKGROUND`, and ships an Expo config plugin (`app.plugin.js`). Verified on 2026-12-14 with the npm registry and the GitHub API.
 - The Sheet side: Apps Script (JavaScript). Reuse the pattern of `D:\dev\meals-and-groceries\apps-script\Codice.gs`: a secret code created by an `impostaCodice` function, and a link the user pastes in the app.
 - Kotlin only if a custom native module turns out to be necessary.

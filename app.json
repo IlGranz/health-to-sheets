@@ -5,7 +5,8 @@
     "scheme": "healthtosheets",
     "version": "0.1.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d1514",
     "android": {
       "package": "io.github.ilgranz.healthtosheets",
       "versionCode": 1,
