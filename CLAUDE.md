@@ -29,19 +29,21 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 
 ### What the prototype taught (2026-12-14, from the owner's phone)
 
-- **Food: Samsung Health writes some meals twice into Health Connect.** Same app, same time, same name, same values; only the record id and a few milliseconds of start time differ. Health Connect's own total counts both. `dedupeFood()` in `src/lib/health.ts` sums food from raw records and keeps one of each identical group. Key: app, start time to the minute, name, kcal and macros. The owner confirmed the result against Samsung Health. The diagnostic view marks discarded duplicates and still prints each record's times, meal type, id and lastModifiedTime (no health values); drop that line before v1.
+- **Food: Samsung Health writes some meals twice into Health Connect.** Same app, same time, same name, same values; only the record id and a few milliseconds of start time differ. Health Connect's own total counts both. `dedupeFood()` in `src/lib/health.ts` sums food from raw records and keeps one of each identical group. Key: app, name, kcal and macros, with start times less than 60 s apart (since 2026-12-15; before, the start minute, which missed a pair on either side of a minute). The owner confirmed the result against Samsung Health. The diagnostic view marks discarded duplicates.
 - **Steps: two sources.** Samsung Health writes **one step record per day** (00:00 to 23:59) holding the day's total; the phone's own step counter (`com.android.healthconnect.phone.…`) also writes many small records. Health Connect's aggregate picks Samsung's; summing raw records would inflate steps. Use the aggregate.
 - **Samsung Health sometimes stops writing to Health Connect for hours or days and never fills the hole in.** Then steps (stale or missing daily record), food, heart rate and sleep are all short for that stretch. The app reproduces Health Connect exactly, so no reader of Health Connect can be right there. No documented way to make Samsung rewrite a period was found.
   - **Decided by the owner: flag those days.** `findGaps()` in `src/lib/health.ts` fills two `Giorni` columns. "Stato" is "completo", "da controllare" or "giornata in corso". "Perché da controllare" lists every stretch of 2 hours or more without heart-rate samples (the watch measures all day), and a missing Samsung daily step record (past days only).
 - **Resting heart rate is not in Health Connect.** Zero `RestingHeartRate` records in the owner's whole history, with the permission granted. Samsung Health shows it but does not write it (public reports agree). The `Giorni` column was removed; the diagnostic view still looks for it. Getting it would need the Samsung Health Data SDK (feasibility A8); not verified that it exposes it. Never estimate it without the owner's OK.
-- **Minimum heart rate** is the minimum of the day's samples (Health Connect `BPM_MIN`).
-- **Sleep:** each session's stages (awake, light, deep, REM) add up exactly to the session's length. "Dormito (min)" = light + deep + REM.
+- **Minimum heart rate** is the minimum of the day's samples. Since 2026-12-15 it is computed from the same samples `findGaps()` reads (one read per day instead of two); it equals Health Connect's `BPM_MIN`.
+- **Sleep:** each session's stages (awake, light, deep, REM) add up exactly to the session's length. "Dormito (min)" = light + deep + REM (owner's decision, 2026-12-15); a session written without stages counts whole.
+- **Columns the app cannot read are left out of the row** (no Health Connect permission for that type), and `Code.gs` keeps the cell it already has. `null` means "no data that day" and empties the cell. So revoking a permission never blanks values synced earlier. Needs the 2026-12-15 `Code.gs` pasted into the Sheet; an older script blanks them as before.
 - **When Samsung writes:** sleep within minutes of waking; most other data the same day; about 1.5% of records after 04:00 of the next day, a few more than 24 h later. Food logged later for an earlier day gets a fixed time of that day (for example 20:00 for "Spuntino serale"), so it lands on the right day.
 - **The Sheet layout:**
   - `Giorni`: Data, Stato, Passi, Kcal, Carboidrati, Grassi, Proteine, FC minima, Sonno, Perché da controllare, Aggiornato. The macro order is the owner's request.
   - `Code.gs` `readAligned()` realigns an existing tab to the current columns by header name, so a layout change no longer needs the tabs deleted. Tested with a mock in node.
 - **Automatic daily sync (built 2026-12-14, `src/lib/autosync.ts`):** see the section below.
-- **Raw dump for debugging:** the dev build has "Esporta grezzi al PC" (`src/lib/rawdump.ts`). It posts every raw record of a month to a collector on the PC through `adb reverse` (port 18765; 8765 is taken on this PC). The release build never calls it. Keep the dump outside the repo and delete it after the analysis.
+- **Raw dump for debugging:** removed on 2026-12-15 (`src/lib/rawdump.ts` and the dev-only card). It is in git history before that date if it is ever needed again.
+- **Tests (2026-12-15):** `npm test` (Jest, `jest-expo` preset). `src/lib/__tests__/` covers the day helpers, the link parser, food duplicates, the daily rows, sleep and gap flags (Health Connect replaced by an in-memory list of records) and the automatic sync's timing. `apps-script/__tests__/Code.test.ts` runs `Code.gs` against an in-memory Sheet (upsert, kept columns, realigned tabs). Run them with lint and typecheck.
 
 ### Automatic daily sync (2026-12-14)
 
@@ -173,7 +175,7 @@ Answered on 2026-12-14:
   - Add packages with `npx expo install`.
   - Before touching an Expo API, read the docs for the installed SDK version.
   - `android/` is generated: configure it only through `app.json` and config plugins.
-  - Run lint and typecheck before calling a task done.
+  - Run lint, typecheck and `npm test` before calling a task done.
   - Every color, space, radius and duration comes from Quiete tokens; no hard-coded values.
 - **Never commit**: Apps Script URLs, secret codes, health data, keystores, `local.properties`.
 - **Privacy**: health data only goes from the phone to the owner's own Sheet. No analytics, no third-party servers, and no logging of health values.

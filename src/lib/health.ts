@@ -132,24 +132,31 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 
 type Food = Awaited<ReturnType<typeof readAll<'Nutrition'>>>[number];
 
+/** Two records closer than this, and otherwise identical, are one meal written twice. */
+const SAME_MEAL_MS = 60 * 1000;
+
 /** Samsung Health sometimes writes the same meal twice into Health Connect: same app, same time,
  *  same name and same values, different record id (seen on a real phone, where two meals of
- *  one day were doubled). Health Connect's aggregate adds both, so food is summed here from the raw
- *  records, keeping one of each identical pair. */
+ *  one day were doubled; the start times differed by a few milliseconds). Health Connect's aggregate
+ *  adds both, so food is summed here from the raw records, keeping one of each identical group. */
 export function dedupeFood(records: Food[]) {
-  const seen = new Set<string>();
+  /** Start times of the records kept so far, per app, name and values. */
+  const kept = new Map<string, number[]>();
   const unique: Food[] = [];
   const duplicates: Food[] = [];
   for (const r of records) {
-    // Same app, same start minute, same name and same values. End time and meal type are left out:
-    // they are not what makes two meals different.
+    // Same app, same name and same values, starting less than a minute apart. Comparing the distance
+    // instead of the minute also catches a pair on either side of a minute (20:00:59.9 and 20:01:00.0).
+    // End time and meal type are left out: they are not what makes two meals different.
     const key = [
-      r.metadata?.dataOrigin, r.startTime.slice(0, 16), (r.name ?? '').trim().toLowerCase(),
+      r.metadata?.dataOrigin, (r.name ?? '').trim().toLowerCase(),
       Math.round(r.energy?.inKilocalories ?? 0), round1(r.protein?.inGrams ?? 0),
       round1(r.totalFat?.inGrams ?? 0), round1(r.totalCarbohydrate?.inGrams ?? 0),
     ].join('|');
-    if (seen.has(key)) duplicates.push(r);
-    else { seen.add(key); unique.push(r); }
+    const t = Date.parse(r.startTime);
+    const times = kept.get(key) ?? [];
+    if (times.some((k) => Math.abs(k - t) < SAME_MEAL_MS)) duplicates.push(r);
+    else { kept.set(key, [...times, t]); unique.push(r); }
   }
   return { unique, duplicates };
 }
@@ -165,16 +172,18 @@ function sumFood(list: Food[]) {
 
 /* ---------- the rows sent to the Sheet ---------- */
 
-/** One row of the "Giorni" tab. null means "no data that day", which stays an empty cell. */
+/** One row of the "Giorni" tab. null means "no data that day", which becomes an empty cell. A field
+ *  left out (undefined) was not read, because Health Connect gives no permission for it: the script
+ *  then keeps what the Sheet already has, instead of blanking a value synced earlier. */
 export type DayRow = {
   date: string;
-  steps: number | null;
-  kcal: number | null;
-  protein_g: number | null;
-  fat_g: number | null;
-  carbs_g: number | null;
-  min_hr: number | null;
-  sleep_min: number | null;
+  steps?: number | null;
+  kcal?: number | null;
+  protein_g?: number | null;
+  fat_g?: number | null;
+  carbs_g?: number | null;
+  min_hr?: number | null;
+  sleep_min?: number | null;
   /** "completo", "da controllare" or "giornata in corso". See findGaps. */
   status: string;
   /** Why a day is "da controllare": what Samsung Health did not write into Health Connect. */
@@ -206,16 +215,13 @@ const hhmm = (ms: number, dayEnd: number) => (ms >= dayEnd ? '24:00' : localTime
  *  rate and sleep for that stretch are missing or stale, and nothing read from Health Connect can be
  *  right. The watch measures heart rate all day, so a long stretch without samples is the clearest
  *  sign; a missing Samsung daily step record is the other one. The text says what is missing. */
-async function findGaps(key: string, granted: Set<DataType>): Promise<{ status: string; gaps: string }> {
+async function findGaps(key: string, granted: Set<DataType>, hr: HeartSample[]): Promise<{ status: string; gaps: string }> {
   const { start, end } = dayBounds(key);
   const isToday = key === dayKey(new Date());
   const until = isToday ? Date.now() : end.getTime();
   const found: string[] = [];
   if (granted.has('HeartRate')) {
-    const times = (await readAll('HeartRate', start, end))
-      .flatMap((r) => r.samples.map((x) => Date.parse(x.time)))
-      .filter((t) => t >= start.getTime() && t < until)
-      .sort((a, b) => a - b);
+    const times = hr.map((x) => x.t).filter((t) => t < until).sort((a, b) => a - b);
     if (!times.length) found.push('nessun dato in tutto il giorno');
     else {
       // Today the last hour or two may simply not be written yet, so only past holes count.
@@ -238,30 +244,35 @@ async function findGaps(key: string, granted: Set<DataType>): Promise<{ status: 
   return { status: found.length ? 'da controllare' : 'completo', gaps };
 }
 
-async function readDay(key: string, granted: Set<DataType>): Promise<Omit<DayRow, 'sleep_min'>> {
+type HeartSample = { t: number; bpm: number };
+
+/** Every heart-rate sample measured during the day, from all apps. Read once per day: the gaps and
+ *  the minimum both come from it. */
+async function heartSamples(start: Date, end: Date): Promise<HeartSample[]> {
+  return (await readAll('HeartRate', start, end))
+    .flatMap((r) => r.samples.map((x) => ({ t: Date.parse(x.time), bpm: x.beatsPerMinute })))
+    .filter((x) => x.t >= start.getTime() && x.t < end.getTime());
+}
+
+async function readDay(key: string, granted: Set<DataType>): Promise<DayRow> {
   const { start, end } = dayBounds(key);
-  const row: Omit<DayRow, 'sleep_min'> = {
-    date: key, steps: null, kcal: null, protein_g: null, fat_g: null, carbs_g: null, min_hr: null,
-    ...(await findGaps(key, granted)),
-  };
+  const hr = granted.has('HeartRate') ? await heartSamples(start, end) : [];
+  const row: DayRow = { date: key, ...(await findGaps(key, granted, hr)) };
   if (granted.has('Steps')) {
     const r = await aggregate('Steps', start, end);
-    if (r.dataOrigins.length) row.steps = Math.round(r.COUNT_TOTAL);
+    row.steps = r.dataOrigins.length ? Math.round(r.COUNT_TOTAL) : null;
   }
   if (granted.has('Nutrition')) {
     const { unique } = dedupeFood(await readAll('Nutrition', start, end));
-    if (unique.length) {
-      const t = sumFood(unique);
-      row.kcal = Math.round(t.kcal);
-      row.protein_g = round1(t.protein);
-      row.fat_g = round1(t.fat);
-      row.carbs_g = round1(t.carbs);
-    }
+    const t = sumFood(unique);
+    row.kcal = unique.length ? Math.round(t.kcal) : null;
+    row.protein_g = unique.length ? round1(t.protein) : null;
+    row.fat_g = unique.length ? round1(t.fat) : null;
+    row.carbs_g = unique.length ? round1(t.carbs) : null;
   }
-  if (granted.has('HeartRate')) {
-    const r = await aggregate('HeartRate', start, end);
-    if (r.dataOrigins.length && r.MEASUREMENTS_COUNT > 0) row.min_hr = Math.round(r.BPM_MIN);
-  }
+  // The minimum of the day's samples: what Health Connect's BPM_MIN gives, without reading them twice.
+  // (reduce, not Math.min(...): a day can hold tens of thousands of samples.)
+  if (granted.has('HeartRate')) row.min_hr = hr.length ? Math.round(hr.reduce((m, x) => Math.min(m, x.bpm), Infinity)) : null;
   // No resting heart rate column: Samsung Health does not write it into Health Connect (no record in
   // a whole real history, checked in December 2026). The diagnostic view still looks for it.
   return row;
@@ -282,18 +293,22 @@ async function readNights(fromKey: string, toKey: string): Promise<NightRow[]> {
     if (endMs < from.getTime() || endMs >= to.getTime()) continue;
     const by: Record<number, number> = {};
     for (const st of s.stages ?? []) by[st.stage] = (by[st.stage] ?? 0) + minutes(st.startTime, st.endTime);
-    const total = minutes(s.startTime, s.endTime);
     const awake = (by[SleepStageType.AWAKE] ?? 0) + (by[SleepStageType.OUT_OF_BED] ?? 0);
+    const light = by[SleepStageType.LIGHT] ?? 0;
+    const deep = by[SleepStageType.DEEP] ?? 0;
+    const rem = by[SleepStageType.REM] ?? 0;
     rows.push({
       id: s.metadata?.id ?? `${s.startTime}-${s.metadata?.dataOrigin ?? ''}`,
       night: dayKey(new Date(endMs)),
       start: localTime(new Date(s.startTime)),
       end: localTime(new Date(endMs)),
-      asleep_min: total - awake,
+      // Slept = light + deep + REM, as the Sheet's header says. A session written without stages
+      // (some apps do that) counts whole.
+      asleep_min: s.stages?.length ? light + deep + rem : minutes(s.startTime, s.endTime),
       awake_min: awake,
-      light_min: by[SleepStageType.LIGHT] ?? 0,
-      deep_min: by[SleepStageType.DEEP] ?? 0,
-      rem_min: by[SleepStageType.REM] ?? 0,
+      light_min: light,
+      deep_min: deep,
+      rem_min: rem,
       source: sourceLabel(s.metadata?.dataOrigin),
     });
   }
@@ -307,13 +322,15 @@ export async function readRange(fromKey: string, toKey: string, granted: Set<Dat
   const days: DayRow[] = [];
   for (let i = 0; i < keys.length; i++) {
     onDay?.(i + 1, keys.length);
-    days.push({ ...(await readDay(keys[i], granted)), sleep_min: null });
+    days.push(await readDay(keys[i], granted));
   }
-  const nights = granted.has('SleepSession') ? await readNights(fromKey, toKey) : [];
+  if (!granted.has('SleepSession')) return { days, nights: [] };
+  const nights = await readNights(fromKey, toKey);
   // Daily sleep: the nights ending that day. When Samsung Health wrote one, only its sessions count,
   // so a second app tracking the same night is not added twice.
   for (const day of days) {
     const mine = nights.filter((n) => n.night === day.date);
+    day.sleep_min = null;
     if (!mine.length) continue;
     const samsung = mine.filter((n) => n.source === sourceLabel(SAMSUNG));
     day.sleep_min = (samsung.length ? samsung : mine).reduce((t, n) => t + n.asleep_min, 0);
@@ -376,10 +393,7 @@ export async function diagnose(key: string, granted: Set<DataType>): Promise<Dia
     const items = raw.map((r) => {
       const what = r.name || `pasto tipo ${r.mealType}`;
       const dup = duplicates.includes(r) ? ' · doppione, scartato' : '';
-      const m = r.metadata;
-      // Record details (no health values), to see how two look-alike records differ.
-      const detail = `inizio ${r.startTime} · fine ${r.endTime} · tipo ${r.mealType} · id ${(m?.id ?? '').slice(0, 8)} · client ${m?.clientRecordId ?? '–'} v${m?.clientRecordVersion ?? '–'} · modificato ${m?.lastModifiedTime ?? '–'}`;
-      return `${localTime(new Date(r.startTime)).slice(11)} ${what}: ${n0(r.energy?.inKilocalories ?? 0)} kcal, P ${g1(r.protein?.inGrams ?? 0)} G ${g1(r.totalFat?.inGrams ?? 0)} C ${g1(r.totalCarbohydrate?.inGrams ?? 0)} (${sourceLabel(origin(r))})${dup}\n   ${detail}`;
+      return `${localTime(new Date(r.startTime)).slice(11)} ${what}: ${n0(r.energy?.inKilocalories ?? 0)} kcal, P ${g1(r.protein?.inGrams ?? 0)} G ${g1(r.totalFat?.inGrams ?? 0)} C ${g1(r.totalCarbohydrate?.inGrams ?? 0)} (${sourceLabel(origin(r))})${dup}`;
     });
     const t = sumFood(unique);
     const total = unique.length
