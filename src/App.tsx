@@ -10,7 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
-import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   QBreathe, QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QSkeleton, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
@@ -76,6 +76,27 @@ function Testata({ title, level, state }: { title: string; level?: Level; state?
 function Pezzo({ show, children }: { show: boolean; children: React.ReactNode }) {
   return <QUnfold show={show} style={{ paddingTop: S[3], gap: S[3] }}>{children}</QUnfold>;
 }
+
+/** The heart of an empty or outcome state: decorative (the title says the state), 4:3, never
+ *  cropped or tinted. `width` is the size in dp. */
+function Cuore({ source, width }: { source: number; width: number }) {
+  return (
+    <Image
+      source={source}
+      accessible={false}
+      importantForAccessibility="no"
+      resizeMode="contain"
+      style={{ width, aspectRatio: 4 / 3, alignSelf: 'center' }}
+    />
+  );
+}
+const ART = {
+  collega: require('../assets/empty/health-collega.png'),
+  primaSync: require('../assets/empty/health-prima-sync.png'),
+  primaRiuscita: require('../assets/empty/health-prima-riuscita.png'),
+  erroreRete: require('../assets/empty/health-errore-rete.png'),
+  diagnosi: require('../assets/empty/health-diagnosi.png'),
+};
 
 /** A short wait inside a card: the Breathe cloud with its line of text. */
 function Attesa({ children }: { children: string }) {
@@ -147,6 +168,8 @@ function Schermata() {
   const [linkError, setLinkError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<'unreachable' | null>(null); // the manual sync's last failure, only "Foglio non raggiungibile"
+  const [firstDone, setFirstDone] = useState(false); // the first successful send, shown for a few seconds
   const [day, setDay] = useState(today());
   const [diag, setDiag] = useState<Diagnosis[] | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
@@ -228,6 +251,8 @@ function Schermata() {
   const sincronizza = async () => {
     if (!link) throw new Error('Collega prima il Foglio.');
     if (!granted.size) throw new Error('Dai prima i permessi di Health Connect.');
+    setSyncError(null);
+    const first = !lastSync;
     const to = today();
     const from = lastSync ? addDays(lastSync, -OVERLAP_DAYS) : addDays(to, -(FIRST_DAYS - 1));
     try {
@@ -237,8 +262,13 @@ function Schermata() {
       await saveLastSync(to);
       setLastSync(to);
       setProgress(`Scritti ${r.days} giorni e ${r.nights} notti.`);
+      if (first) {
+        setFirstDone(true);
+        setTimeout(() => setFirstDone(false), 6000);
+      }
     } catch (e) {
       setProgress(null);
+      if (e instanceof SheetError && e.kind === 'unreachable') setSyncError('unreachable');
       throw new Error(e instanceof SheetError ? e.message : `Lettura non riuscita: ${String((e as Error)?.message ?? e)}`);
     }
   };
@@ -283,6 +313,14 @@ function Schermata() {
   const overall: Level = levels.includes('error') ? 'error' : levels.includes('warn') ? 'warn' : 'ok';
   const overallState = overall === 'ok' ? 'Tutto a posto' : overall === 'warn' ? 'Da sistemare' : 'Da controllare';
 
+  // Illustrated states of the first page. The heart only replaces the warning when the missing
+  // Sheet is the only one; any other problem keeps its usual words.
+  const autoOffOther = !!(health?.available && (!health.backgroundAvailable || !health.backgroundGranted)) || !tasksAllowed;
+  const soloCollega = !link && healthLevel === 'ok' && batteryLevel === 'ok' && !autoOffOther;
+  const primaRiuscita = !!link && firstDone && !syncError;
+  const foglioPronto = !!link && !lastSync && overall === 'ok' && !progress && !syncError && !firstDone;
+  const reteKo = !!link && syncError === 'unreachable';
+
   const vai = (i: number) => {
     setPage(i);
   };
@@ -290,8 +328,21 @@ function Schermata() {
   const sincronizzaPage = (
     <>
       <QCard>
+        <Pezzo show={foglioPronto}><Cuore source={ART.primaSync} width={148} /></Pezzo>
+        <Pezzo show={primaRiuscita}><Cuore source={ART.primaRiuscita} width={144} /></Pezzo>
+        <Pezzo show={reteKo}><Cuore source={ART.erroreRete} width={144} /></Pezzo>
         <QLabel>Foglio Google</QLabel>
-        <Text style={[qText.title1, { color: LEVEL_COLOR[overall], marginTop: S[1] }]}>{overallState}</Text>
+        <QUnfold show={!soloCollega} style={{ paddingTop: S[1] }}>
+          <Text style={[qText.title1, { color: foglioPronto ? C.ink : reteKo ? C.danger : LEVEL_COLOR[overall] }]}>
+            {foglioPronto ? 'Foglio collegato' : reteKo ? 'Foglio non raggiungibile' : overallState}
+          </Text>
+        </QUnfold>
+        <QUnfold show={soloCollega} style={{ paddingTop: S[1] }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[3] }}>
+            <Cuore source={ART.collega} width={110} />
+            <Text style={[qText.title1, { color: C.ink, flexShrink: 1 }]}>Collega il Foglio</Text>
+          </View>
+        </QUnfold>
         <Pezzo show={!!link}>
           <Testo muted small>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
         </Pezzo>
@@ -302,7 +353,7 @@ function Schermata() {
           <Testo danger>{last && !last.ok ? `Automatica non riuscita ${when(last.at)}. ${last.reason}` : ''}</Testo>
         </Pezzo>
         <Pezzo show={!!link}>
-          <QLoadingButton block label="Sincronizza" doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
+          <QLoadingButton block label={reteKo ? 'Riprova' : 'Sincronizza'} doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
         </Pezzo>
         <QUnfold show={!!link && !!progress} style={{ paddingTop: S[2] }}>
           <Text style={[qText.body, { color: C.inkMuted, textAlign: 'center' }]}>{progress}</Text>
@@ -428,6 +479,7 @@ function Schermata() {
         </Pezzo>
         <Pezzo show={diagBusy}><Attesa>Leggo…</Attesa></Pezzo>
         <Pezzo show={!!diagError}><Testo danger>{diagError}</Testo></Pezzo>
+        <Pezzo show={!diag && !diagBusy && !diagError}><Cuore source={ART.diagnosi} width={136} /></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
         <Pezzo show={!!diag}>
           {diag?.map((d) => (
