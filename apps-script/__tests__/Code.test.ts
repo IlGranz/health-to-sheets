@@ -96,6 +96,29 @@ describe('Code.gs', () => {
     expect(giorni(sheets)[0]['FC minima']).toBe('');
   });
 
+  it('never sets a day checked by hand back to "da controllare"', () => {
+    const { post, sheets } = load();
+    const flagged = { status: 'da controllare', gaps: 'nessun dato 02:00–05:00' };
+    post({ codice: 'segreto', days: [day('2026-12-10', flagged), day('2026-12-11', flagged)] });
+    const tab = sheets.get('Giorni')!;
+    const col = (h: string) => tab.rows[0].indexOf(h);
+    // The owner checks both days: one becomes "completo", the other "Verificato" with a note.
+    tab.rows[1][col('Stato')] = 'completo';
+    tab.rows[2][col('Stato')] = 'Verificato';
+    tab.rows[2][col('Perché da controllare')] = 'ok, controllato su Samsung';
+    post({ codice: 'segreto', days: [day('2026-12-10', { ...flagged, steps: 7000 }), day('2026-12-11', flagged)] });
+    const rows = giorni(sheets);
+    expect(rows[0]).toMatchObject({ Stato: 'completo', 'Perché da controllare': 'nessun dato 02:00–05:00', Passi: 7000 });
+    expect(rows[1]).toMatchObject({ Stato: 'Verificato', 'Perché da controllare': 'ok, controllato su Samsung' });
+  });
+
+  it('still updates a day that is "da controllare" or "giornata in corso"', () => {
+    const { post, sheets } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10', { status: 'giornata in corso' }), day('2026-12-11', { status: 'da controllare', gaps: 'x' })] });
+    post({ codice: 'segreto', days: [day('2026-12-10', { status: 'da controllare', gaps: 'y' }), day('2026-12-11')] });
+    expect(giorni(sheets).map((r) => [r.Stato, r['Perché da controllare']])).toEqual([['da controllare', 'y'], ['completo', '']]);
+  });
+
   it('realigns a tab written with an older column order by header name', () => {
     const { post, sheets } = load();
     post({ codice: 'segreto', days: [day('2026-12-10')] });
