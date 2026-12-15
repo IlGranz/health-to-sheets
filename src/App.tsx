@@ -79,14 +79,14 @@ function Pezzo({ show, children }: { show: boolean; children: React.ReactNode })
 
 /** The heart of an empty or outcome state: decorative (the title says the state), 4:3, never
  *  cropped or tinted. `width` is the size in dp. */
-function Cuore({ source, width }: { source: number; width: number }) {
+function Cuore({ source, width, ratio = 4 / 3 }: { source: number; width: number; ratio?: number }) {
   return (
     <Image
       source={source}
       accessible={false}
       importantForAccessibility="no"
       resizeMode="contain"
-      style={{ width, aspectRatio: 4 / 3, alignSelf: 'center' }}
+      style={{ width, height: width / ratio, maxWidth: '100%', alignSelf: 'center' }}
     />
   );
 }
@@ -96,6 +96,7 @@ const ART = {
   primaRiuscita: require('../assets/empty/health-prima-riuscita.png'),
   erroreRete: require('../assets/empty/health-errore-rete.png'),
   diagnosi: require('../assets/empty/health-diagnosi.png'),
+  vuoto: require('../assets/poses/heart-idle.png'),
 };
 
 /** A short wait inside a card: the Breathe cloud with its line of text. */
@@ -481,6 +482,10 @@ function Schermata() {
         <Pezzo show={!!diagError}><Testo danger>{diagError}</Testo></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><Cuore source={ART.diagnosi} width={136} /></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
+        <Pezzo show={!!diag && diag.every((d) => d.sources.length === 0 && d.items.length === 0)}>
+          <Cuore source={ART.vuoto} width={96} ratio={1} />
+          <Testo muted>Per questo giorno Health Connect non ha dati.</Testo>
+        </Pezzo>
         <Pezzo show={!!diag}>
           {diag?.map((d) => (
             <View key={d.type} style={{ gap: S[1] }}>
