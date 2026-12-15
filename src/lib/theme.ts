@@ -2,7 +2,7 @@
 // comes from here (or from useQ()): no hard-coded values.
 import { qTokens, type QThemeName } from 'quiete';
 
-/** The app's own Quiete theme: light, misty grey-green with a teal accent. */
+/** The app's own Quiete theme: dark, a deep sea green-black with a light teal accent. */
 export const APP_THEME: QThemeName = 'health';
 
 export const C = qTokens.themes[APP_THEME];

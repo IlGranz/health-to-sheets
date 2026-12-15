@@ -432,7 +432,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <QuieteProvider theme={APP_THEME}>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
         <Schermata />
       </QuieteProvider>
     </SafeAreaProvider>
