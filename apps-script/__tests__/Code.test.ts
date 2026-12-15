@@ -9,6 +9,8 @@ type Cell = unknown;
 
 class FakeSheet {
   rows: Cell[][] = [];
+  /** Runs once, right after the next full read: an edit made by hand while a sync is running. */
+  afterRead: (() => void) | null = null;
   constructor(readonly name: string) {}
   getName() { return this.name; }
   getLastRow() { return this.rows.length; }
@@ -29,7 +31,11 @@ class FakeSheet {
       getNumColumns: () => nCols,
       getValue: () => sh.rows[r0]?.[c0] ?? '',
       setValue: (x: Cell) => { sh.rows[r0] = sh.rows[r0] ?? []; sh.rows[r0][c0] = x; return range; },
-      getValues: () => Array.from({ length: nRows }, (_, i) => Array.from({ length: nCols }, (_, j) => sh.rows[r0 + i]?.[c0 + j] ?? '')),
+      getValues: () => {
+        const v = Array.from({ length: nRows }, (_, i) => Array.from({ length: nCols }, (_, j) => sh.rows[r0 + i]?.[c0 + j] ?? ''));
+        if (nRows > 1 && sh.afterRead) { const h = sh.afterRead; sh.afterRead = null; h(); }
+        return v;
+      },
       setValues: (v: Cell[][]) => {
         v.forEach((line, i) => {
           sh.rows[r0 + i] = sh.rows[r0 + i] ?? [];
@@ -71,11 +77,18 @@ function load() {
   return { sheets, post, edit };
 }
 
+const night = (id: string, asleep: number, start = '2026-12-10 00:00') =>
+  ({ id, night: start.slice(0, 10), start, end: start, asleep_min: asleep, awake_min: 0, light_min: 0, deep_min: 0, rem_min: 0, source: 'Samsung Health' });
 const day = (date: string, more: object = {}) => ({ date, status: 'completo', gaps: '', steps: 1000, kcal: 2000, carbs_g: 200, fat_g: 70, protein_g: 120, min_hr: 50, sleep_min: 420, ...more });
 /** The Giorni tab as objects keyed by header, without the "Aggiornato" time. */
 const giorni = (sheets: Map<string, FakeSheet>) => {
   const [head, ...rows] = sheets.get('Giorni')!.rows;
   return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]).filter(([h]) => h !== 'Aggiornato')));
+};
+
+const sonno = (sheets: Map<string, FakeSheet>) => {
+  const [head, ...rows] = sheets.get('Sonno')!.rows;
+  return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
 };
 
 describe('Code.gs', () => {
@@ -157,26 +170,68 @@ describe('Code.gs', () => {
     expect(giorni(sheets)[0]).toMatchObject({ Stato: 'completo', Passi: 5 });
   });
 
-  it('edits in other tabs, in the header or in Aggiornato do not lock anything', () => {
+  it('edits in the header, in Stato, in Aggiornato or in columns of yours lock nothing', () => {
     const { post, sheets, edit } = load();
-    post({ codice: 'segreto', days: [day('2026-12-10')], nights: [{ id: 'n1', night: '2026-12-10', start: '2026-12-10 00:00' }] });
-    const head = sheets.get('Giorni')!.rows[0];
+    post({ codice: 'segreto', days: [day('2026-12-10')] });
+    const tab = sheets.get('Giorni')!;
+    const head = tab.rows[0];
+    tab.rows[0][head.length] = 'Note';
     edit('Giorni', 2, head.indexOf('Aggiornato') + 1, 'ieri');
     edit('Giorni', 1, head.indexOf('Passi') + 1, 'Passi');
-    edit('Sonno', 2, 5, 400);
+    edit('Giorni', 2, head.length, 'una nota');
     expect(giorni(sheets)[0].Stato).toBe('completo');
+  });
+
+  it('a sleep session changed by hand is locked the same way', () => {
+    const { post, sheets, edit } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10')], nights: [night('a', 400), night('b', 300)] });
+    const head = sheets.get('Sonno')!.rows[0];
+    expect(head.slice(0, 3)).toEqual(['ID', 'Stato', 'Notte']);
+    edit('Sonno', 2, head.indexOf('Dormito (min)') + 1, 450);
+    post({ codice: 'segreto', nights: [night('a', 100), night('b', 310)] });
+    const rows = sonno(sheets);
+    expect(rows.find((r) => r.ID === 'a')).toMatchObject({ Stato: 'verificato', 'Dormito (min)': 450 });
+    expect(rows.find((r) => r.ID === 'b')).toMatchObject({ Stato: '', 'Dormito (min)': 310 });
+    // A word in Stato drops a session from the sync without deleting it; empty Stato lets it back.
+    edit('Sonno', rows.findIndex((r) => r.ID === 'b') + 2, 2, 'escluso');
+    post({ codice: 'segreto', nights: [night('b', 1)] });
+    expect(sonno(sheets).find((r) => r.ID === 'b')).toMatchObject({ Stato: 'escluso', 'Dormito (min)': 310 });
+  });
+
+  it('keeps columns you added on their own row, through sorting and through a new layout', () => {
+    const { post, sheets } = load();
+    const tab = () => sheets.get('Sonno')!;
+    post({ codice: 'segreto', nights: [night('b', 300, '2026-12-11 00:00')] });
+    // An older layout without Stato, plus a column of yours with a note on session b.
+    const old = ['ID', 'Notte', 'Inizio', 'Fine', 'Dormito (min)', 'Fonte', 'Aggiornato', 'Note'];
+    tab().rows = [old, ['b', '2026-12-11', '2026-12-11 00:00', '', 300, 'Samsung Health', '', 'nota di b']];
+    post({ codice: 'segreto', nights: [night('a', 400, '2026-12-10 00:00'), night('b', 310, '2026-12-11 00:00')] });
+    const rows = sonno(sheets);
+    expect(tab().rows[0]).toContain('Stato');
+    expect(rows.map((r) => [r.ID, r['Dormito (min)'], r.Note])).toEqual([['a', 400, ''], ['b', 310, 'nota di b']]);
+  });
+
+  it('a row you edit while a sync is running is kept and marked "verificato"', () => {
+    const { post, sheets } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10'), day('2026-12-11')] });
+    const tab = sheets.get('Giorni')!;
+    const passi = tab.rows[0].indexOf('Passi');
+    tab.afterRead = () => { tab.rows[1][passi] = 4242; };
+    post({ codice: 'segreto', days: [day('2026-12-10', { steps: 1 }), day('2026-12-11', { steps: 2 })] });
+    expect(giorni(sheets).map((r) => [r.Stato, r.Passi])).toEqual([['verificato', 4242], ['completo', 2]]);
   });
 
   it('realigns a tab written with an older column order by header name', () => {
     const { post, sheets } = load();
     post({ codice: 'segreto', days: [day('2026-12-10')] });
     const tab = sheets.get('Giorni')!;
-    // An older layout: Passi and Kcal swapped, plus a column that no longer exists.
+    // An older layout: Passi and Kcal swapped, plus a column the app does not know.
     tab.rows = [['Data', 'Kcal', 'Passi', 'Vecchia'], ['2026-12-09', 1800, 900, 'x']];
     post({ codice: 'segreto', days: [day('2026-12-10')] });
     const rows = giorni(sheets);
     expect(rows[0]).toMatchObject({ Data: '2026-12-09', Passi: 900, Kcal: 1800 });
-    expect(rows[0]).not.toHaveProperty('Vecchia');
+    // A column the app does not know is kept, on its own row: it may be yours.
+    expect(rows[0]).toMatchObject({ Vecchia: 'x' });
     expect(rows[1]).toMatchObject({ Data: '2026-12-10', Passi: 1000 });
   });
 });
