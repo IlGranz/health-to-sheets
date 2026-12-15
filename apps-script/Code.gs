@@ -14,14 +14,17 @@
  * duplicates anything. Rows the app does not send are left alone, and so are the columns it leaves
  * out of a row (data it has no permission to read). A day whose Stato is "completo", or anything
  * you typed there yourself, is never set back to "da controllare". A day where you change a value by
- * hand becomes "verificato" by itself, and syncs no longer touch any cell of it; empty its Stato
- * to let the app write it again.
+ * hand becomes "verificato" by itself, in every tab ("Giorni" and "Sonno"), and syncs no longer
+ * touch any cell of it; empty its Stato to let the app write it again. Columns you add yourself
+ * are kept and stay on their row. To drop a row (for example a wrong sleep session), do not delete
+ * it, or the next sync writes it again: write a word of yours in its Stato, such as "escluso".
  */
 
 // Web app URL: Deploy > Manage deployments > URL (ends in /exec).
 const WEB_APP_URL = '';
 
-// Tabs and columns: [key sent by the app, column header]. The first column is the row's key.
+// Tabs and columns: [key sent by the app, column header]. The first column is the row's key. Every
+// tab has a "Stato" column: a word of yours there (such as "verificato") locks the row, see onEdit.
 const TABS = {
   days: {
     name: 'Giorni',
@@ -36,7 +39,7 @@ const TABS = {
     name: 'Sonno',
     sortBy: 'start',
     columns: [
-      ['id', 'ID'], ['night', 'Notte'], ['start', 'Inizio'], ['end', 'Fine'], ['asleep_min', 'Dormito (min)'],
+      ['id', 'ID'], ['status', 'Stato'], ['night', 'Notte'], ['start', 'Inizio'], ['end', 'Fine'], ['asleep_min', 'Dormito (min)'],
       ['awake_min', 'Sveglio (min)'], ['light_min', 'Leggero (min)'], ['deep_min', 'Profondo (min)'], ['rem_min', 'REM (min)'],
       ['source', 'Fonte'], ['updated', 'Aggiornato'],
     ],
@@ -79,29 +82,38 @@ function doPost(e) {
 }
 
 /** Runs by itself when the owner edits the Sheet by hand (Google's simple trigger; the script's own
- *  writes do not fire it). A value changed by hand in a day of "Giorni" sets that day's Stato to
- *  "verificato", so later syncs leave the whole row alone. Editing Stato itself changes nothing else. */
+ *  writes do not fire it). A value changed by hand in a row of any tab the app writes ("Giorni",
+ *  "Sonno") sets that row's Stato to "verificato", so later syncs leave the whole row alone. Editing
+ *  Stato itself, "Aggiornato", the header or columns you added yourself locks nothing. */
 function onEdit(e) {
   if (!e || !e.range) return;
   const sh = e.range.getSheet();
-  if (sh.getName() !== TABS.days.name) return;
+  const tab = tabByName(sh.getName());
+  if (!tab) return;
   const headers = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(String);
   const statusCol = headers.indexOf('Stato') + 1;
-  const ignore = ['Stato', 'Aggiornato'];
   if (!statusCol) return;
+  const appValue = tab.columns
+    .filter(function (c) { return c[0] !== 'status' && c[0] !== 'updated'; })
+    .map(function (c) { return c[1]; });
   const firstCol = e.range.getColumn();
   let valueEdited = false;
   for (let c = firstCol; c < firstCol + e.range.getNumColumns(); c++) {
-    if (ignore.indexOf(headers[c - 1]) < 0) valueEdited = true;
+    if (appValue.indexOf(headers[c - 1]) >= 0) valueEdited = true;
   }
   if (!valueEdited) return;
   const firstRow = Math.max(e.range.getRow(), 2);
   const lastRow = e.range.getRow() + e.range.getNumRows() - 1;
   for (let r = firstRow; r <= lastRow; r++) {
+    if (!String(sh.getRange(r, 1).getValue()).trim()) continue; // no key: not a row of the app
     const cell = sh.getRange(r, statusCol);
-    if (!String(sh.getRange(r, 1).getValue()).trim()) continue; // no date: not a day row
     if (STATI_APP.indexOf(statoDi(cell.getValue())) >= 0) cell.setValue(VERIFICATO);
   }
+}
+
+function tabByName(name) {
+  for (const k in TABS) if (TABS[k].name === name) return TABS[k];
+  return null;
 }
 
 function doGet() {
@@ -114,24 +126,38 @@ function risposta(o) {
 
 /* ---------- writing ---------- */
 
-/** The tab's data rows, rearranged to the current columns by matching header names. A tab written
- *  by an older version of this script (columns added, moved or removed) is rewritten in the new
- *  layout instead of getting values in the wrong columns. Old columns with no match are dropped. */
-function readAligned(sh, tab) {
-  const headers = tab.columns.map(function (c) { return c[1]; });
-  const lastRow = sh.getLastRow();
+/** The tab as it is now: the header and every row, as plain values. */
+function readRaw(sh) {
+  const lastRow = Math.max(sh.getLastRow(), 1);
   const lastCol = Math.max(sh.getLastColumn(), 1);
-  const old = sh.getRange(1, 1, Math.max(lastRow, 1), lastCol).getValues();
-  const oldHeaders = old[0].map(String);
-  if (oldHeaders.join('\u0001') === headers.join('\u0001')) return old.slice(1);
-  const from = headers.map(function (h) { return oldHeaders.indexOf(h); });
-  const rows = old.slice(1).map(function (r) {
+  return sh.getRange(1, 1, lastRow, lastCol).getValues();
+}
+
+/** The tab's rows rearranged to the current layout: the app's columns first, in the order of
+ *  tab.columns, matched by header name, then every other column already in the tab (columns you
+ *  added yourself, with or without a header) in their order. Nothing in the tab is ever dropped.
+ *  `moved` says whether the layout differs from the tab's, so the header must be rewritten. */
+function align(raw, tab) {
+  const appHeaders = tab.columns.map(function (c) { return c[1]; });
+  const oldHeaders = raw[0].map(String);
+  const from = appHeaders.map(function (h) { return oldHeaders.indexOf(h); });
+  oldHeaders.forEach(function (h, i) { if (from.indexOf(i) < 0) from.push(i); });
+  const headers = from.map(function (i, n) { return n < appHeaders.length ? appHeaders[n] : raw[0][i]; });
+  const rows = raw.slice(1).map(function (r) {
     return from.map(function (i) { return i < 0 ? '' : r[i]; });
   });
-  sh.clearContents();
-  sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
-  return rows;
+  const moved = headers.length !== oldHeaders.length || headers.some(function (h, n) { return String(h) !== oldHeaders[n]; });
+  return { headers: headers, rows: rows, moved: moved };
 }
+
+const sameRows = function (a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].length !== b[i].length) return false;
+    for (let j = 0; j < a[i].length; j++) if (String(a[i][j]) !== String(b[i][j])) return false;
+  }
+  return true;
+};
 
 function sheetFor(tab) {
   const ss = SpreadsheetApp.getActive();
@@ -162,39 +188,71 @@ const STATI_APP = STATO_DELL_APP.concat(['completo']);
 
 const statoDi = function (v) { return String(v).trim().toLowerCase(); };
 
-/** Replaces the rows whose key is already there, appends the others, then sorts the tab. */
+/** Replaces the rows whose key is already there, appends the others, then sorts the tab.
+ *
+ *  What is never overwritten: a row whose Stato holds a word of yours (see onEdit), a column the
+ *  app left out of a row, columns you added, and a row you edit while the sync is running: the tab
+ *  is read again just before writing, and a row that changed meanwhile is kept as you left it and
+ *  marked "verificato". */
 function upsert(tab, rows) {
   if (!rows.length) return 0;
   const sh = sheetFor(tab);
-  const keys = tab.columns.map(function (c) { return c[0]; });
-  const width = keys.length;
-  const existing = readAligned(sh, tab);
-  const index = {};
-  existing.forEach(function (r, i) { index[String(r[0])] = i; });
-  const now = new Date();
-  const statusAt = keys.indexOf('status');
-  rows.forEach(function (row) {
-    const key = String(row[keys[0]]);
-    const old = key in index ? existing[index[key]] : null;
-    // A day corrected by hand ("verificato", or any word of the owner's in Stato): left as it is.
-    if (old && statusAt >= 0 && STATI_APP.indexOf(statoDi(old[statusAt])) < 0) return;
-    // A day marked complete or checked (by the app or by hand) keeps its Stato and its reason.
-    const keepStatus = !!old && statusAt >= 0 && STATO_DELL_APP.indexOf(statoDi(old[statusAt])) < 0;
-    const values = keys.map(function (k, i) {
-      if (k === 'updated') return now;
-      if (keepStatus && (k === 'status' || k === 'gaps')) return old[i];
-      // A field the app left out was not read (no Health Connect permission for it): keep what the
-      // Sheet has. null means "no data that day" and empties the cell.
-      if (!(k in row)) return old ? old[i] : '';
-      const v = row[k];
-      return v === null || v === undefined ? '' : v;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const raw = readRaw(sh);
+    const t = align(raw, tab);
+    const width = t.headers.length;
+    const keys = tab.columns.map(function (c) { return c[0]; });
+    const statusAt = keys.indexOf('status');
+    const existing = t.rows.map(function (r) { return r.slice(); });
+    const before = existing.length;
+    const index = {};
+    existing.forEach(function (r, i) { index[String(r[0])] = i; });
+    const now = new Date();
+    rows.forEach(function (row) {
+      const key = String(row[keys[0]]);
+      const old = key in index ? existing[index[key]] : null;
+      // A row corrected by hand ("verificato", or any word of yours in Stato): left as it is.
+      if (old && statusAt >= 0 && STATI_APP.indexOf(statoDi(old[statusAt])) < 0) return;
+      // A day marked complete keeps its Stato and its reason.
+      const keepStatus = !!old && statusAt >= 0 && STATO_DELL_APP.indexOf(statoDi(old[statusAt])) < 0;
+      const values = [];
+      for (let i = 0; i < width; i++) {
+        const k = keys[i];
+        if (i >= keys.length) values.push(old ? old[i] : ''); // a column of yours
+        else if (k === 'updated') values.push(now);
+        else if (keepStatus && (k === 'status' || k === 'gaps')) values.push(old[i]);
+        // A field the app left out was not read (no permission for it, or a column the app does
+        // not fill, like Stato in "Sonno"): keep what the Sheet has. null empties the cell.
+        else if (!(k in row)) values.push(old ? old[i] : '');
+        else values.push(row[k] === null || row[k] === undefined ? '' : row[k]);
+      }
+      if (old) existing[index[key]] = values;
+      else { index[key] = existing.length; existing.push(values); }
     });
-    if (old) existing[index[key]] = values;
-    else { index[key] = existing.length; existing.push(values); }
-  });
-  const range = sh.getRange(2, 1, existing.length, width);
-  range.setValues(existing);
-  // Sheets' own sort, so dates already in the tab and dates just written compare the same way.
-  range.sort({ column: keys.indexOf(tab.sortBy) + 1, ascending: true });
-  return rows.length;
+
+    // Edited by hand while this sync was reading? Then start again, or keep those rows as they are.
+    const now2 = readRaw(sh);
+    if (now2.length !== raw.length || (t.moved && !sameRows(now2, raw))) continue;
+    if (!t.moved) {
+      for (let i = 0; i < before; i++) {
+        const fresh = now2[i + 1];
+        if (sameRows([fresh], [raw[i + 1]])) continue;
+        const kept = fresh.slice();
+        if (statusAt >= 0 && STATI_APP.indexOf(statoDi(kept[statusAt])) >= 0) kept[statusAt] = VERIFICATO;
+        existing[i] = kept;
+      }
+    }
+
+    if (t.moved) {
+      sh.clearContents();
+      sh.getRange(1, 1, 1, width).setValues([t.headers]).setFontWeight('bold');
+    }
+    const range = sh.getRange(2, 1, existing.length, width);
+    range.setValues(existing);
+    // Whole rows, columns of yours included, so nothing gets out of line. Sheets' own sort, so
+    // dates already in the tab and dates just written compare the same way.
+    range.sort({ column: keys.indexOf(tab.sortBy) + 1, ascending: true });
+    return rows.length;
+  }
+  throw new Error('il Foglio è stato modificato durante la sincronizzazione: riprova');
 }

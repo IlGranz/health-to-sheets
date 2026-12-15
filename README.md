@@ -11,13 +11,17 @@ It reads the data through Android's Health Connect and sends it to a small Googl
 | Tab | One row per | Columns |
 |---|---|---|
 | `Giorni` | day | status, steps, food kcal, carbs, fat, protein, minimum heart rate, minutes asleep, why the day needs checking |
-| `Sonno` | sleep session | start, end, minutes asleep, awake, light, deep, REM, source app |
+| `Sonno` | sleep session | status, start, end, minutes asleep, awake, light, deep, REM, source app |
 
 Steps and heart rate use Health Connect's aggregate reads. These merge the apps that write the same kind of data by the priority you set in Health Connect, so Samsung Health's daily step count and the phone's own step counter are not added together. Food is summed from the raw records instead, because Samsung Health sometimes writes the same meal twice and Health Connect's own total counts it twice. Syncing again replaces the same days instead of adding duplicate rows; if a newer version changes the columns, the script moves the existing values to the right columns by header name.
 
 ### Days to check
 
 Samsung Health sometimes stops writing to Health Connect for some hours, or even days, and does not fill the gap in later. On those days steps, food, heart rate and sleep can all be short, and no app that reads Health Connect can get them right. The `Stato` column marks such a day as `da controllare`. The last column says what is missing: every stretch of two hours or more with no heart-rate reading, and a missing daily step total from Samsung Health. The current day is marked `giornata in corso`.
+
+### Your corrections are kept
+
+If you correct a value by hand, in any tab, the row's `Stato` becomes `verificato` by itself and later syncs never change that row again. Any word of yours in `Stato` does the same, for example `escluso` for a sleep session you want to ignore (do not delete rows: the next sync would write them again). To let the app write a row again, empty its `Stato`. Columns you add yourself, such as notes, are kept and stay on their row.
 
 The app also has a **diagnostic view**. For one day it shows the raw records of each source app next to the total that goes to the Sheet, so you can compare them with Samsung Health.
 
