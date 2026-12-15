@@ -12,7 +12,8 @@
  *
  * Every sync replaces the rows it sends (same day, same sleep session), so syncing again never
  * duplicates anything. Rows the app does not send are left alone, and so are the columns it leaves
- * out of a row (data it has no permission to read).
+ * out of a row (data it has no permission to read). A day whose Stato is "completo", or anything
+ * you typed there yourself, is never set back to "da controllare".
  */
 
 // Web app URL: Deploy > Manage deployments > URL (ends in /exec).
@@ -118,6 +119,12 @@ function sheetFor(tab) {
   return sh;
 }
 
+/** Values of "Stato" that the app writes and may replace. Any other value ("completo", or anything
+ *  the owner typed, such as "verificato") stays, with its "Perché da controllare": the app never
+ *  turns a complete or checked day back into "da controllare". Data in Health Connect only grows
+ *  (Samsung writes late, never deletes), so a day the app found complete stays complete anyway. */
+const STATO_DELL_APP = ['', 'da controllare', 'giornata in corso'];
+
 /** Replaces the rows whose key is already there, appends the others, then sorts the tab. */
 function upsert(tab, rows) {
   if (!rows.length) return 0;
@@ -128,11 +135,15 @@ function upsert(tab, rows) {
   const index = {};
   existing.forEach(function (r, i) { index[String(r[0])] = i; });
   const now = new Date();
+  const statusAt = keys.indexOf('status');
   rows.forEach(function (row) {
     const key = String(row[keys[0]]);
     const old = key in index ? existing[index[key]] : null;
+    // A day marked complete or checked (by the app or by hand) keeps its Stato and its reason.
+    const keepStatus = !!old && statusAt >= 0 && STATO_DELL_APP.indexOf(String(old[statusAt]).trim().toLowerCase()) < 0;
     const values = keys.map(function (k, i) {
       if (k === 'updated') return now;
+      if (keepStatus && (k === 'status' || k === 'gaps')) return old[i];
       // A field the app left out was not read (no Health Connect permission for it): keep what the
       // Sheet has. null means "no data that day" and empties the cell.
       if (!(k in row)) return old ? old[i] : '';
