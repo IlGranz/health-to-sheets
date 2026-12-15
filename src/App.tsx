@@ -27,7 +27,6 @@ import {
 import {
   AUTO_DAYS, START_HOUR, allowRetryNow, backgroundTasksAllowed, loadAutoStatus, startAutoSync, stopAutoSync, type AutoStatus,
 } from './lib/autosync';
-import { sendRawDump } from './lib/rawdump';
 import { APP_THEME, C, ICON, R, S } from './lib/theme';
 
 /** "lunedì 15 dicembre alle 04:12" from a stored local time ("2026-12-15 04:12"). */
@@ -164,7 +163,6 @@ function Schermata() {
   const [diag, setDiag] = useState<Diagnosis[] | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
-  const [dumpStep, setDumpStep] = useState<string | null>(null);
   const [auto, setAuto] = useState<AutoStatus | null>(null);
   const [batteryOptimized, setBatteryOptimized] = useState<boolean | null>(null);
   const [tasksAllowed, setTasksAllowed] = useState(true);
@@ -178,19 +176,27 @@ function Schermata() {
     backgroundTasksAllowed().then(setTasksAllowed, () => setTasksAllowed(true));
   }, []);
 
-  useEffect(() => {
+  /** Health Connect's state and permissions. Read again whenever the app comes back to the front: the
+   *  owner may have changed the permissions in Health Connect's own settings meanwhile. */
+  const refreshHealth = useCallback(() => {
     checkHealth().then(
       (h) => { setHealth(h); setHealthError(null); },
       (e) => setHealthError(`Errore di Health Connect: ${String((e as Error)?.message ?? e)}`),
     );
+  }, []);
+
+  useEffect(() => {
+    refreshHealth();
     loadLink().then((l) => {
       setLink(l);
       if (l) startAutoSync().catch(() => undefined);
     });
     refreshAuto();
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') refreshAuto(); });
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') { refreshHealth(); refreshAuto(); }
+    });
     return () => sub.remove();
-  }, [refreshAuto]);
+  }, [refreshAuto, refreshHealth]);
 
   const granted = health?.available ? health.granted : new Set<never>();
   const missing = TYPES.filter((t) => !granted.has(t));
@@ -447,29 +453,6 @@ function Schermata() {
           ))}
         </Pezzo>
       </QCard>
-      {__DEV__ ? (
-        <QCard>
-          <Testata title="Sviluppo" level="warn" state="Solo versione Dev" />
-          <Pezzo show>
-            <Testo muted>Manda al PC (adb reverse, porta 18765) tutti i record grezzi degli ultimi 31 giorni.</Testo>
-            <QLoadingButton
-              label="Esporta grezzi al PC"
-              doneText="Inviati"
-              errorText="Non riuscito"
-              onPress={async () => {
-                try {
-                  const n = await sendRawDump(addDays(today(), -30), today(), setDumpStep);
-                  setDumpStep(`Inviati: ${Object.entries(n).map(([k, v]) => `${k} ${v}`).join(', ')}`);
-                } catch (e) {
-                  setDumpStep(`Errore: ${e instanceof Error ? e.message : String(e)}`);
-                  throw e;
-                }
-              }}
-            />
-          </Pezzo>
-          <Pezzo show={!!dumpStep}><Testo muted>{dumpStep}</Testo></Pezzo>
-        </QCard>
-      ) : null}
     </>
   );
 

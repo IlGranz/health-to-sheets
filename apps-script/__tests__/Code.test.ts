@@ -1,0 +1,111 @@
+/** @jest-environment node */
+// Runs apps-script/Code.gs in a sandbox with a small in-memory stand-in for Google Sheets, to check
+// the contract with the app: upsert by key, columns kept when the app leaves them out, realigned tabs.
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { createContext, runInContext } from 'vm';
+
+type Cell = unknown;
+
+class FakeSheet {
+  rows: Cell[][] = [];
+  constructor(readonly name: string) {}
+  getLastRow() { return this.rows.length; }
+  getLastColumn() { return Math.max(0, ...this.rows.map((r) => r.length)); }
+  appendRow(r: Cell[]) { this.rows.push([...r]); }
+  setFrozenRows() {}
+  clearContents() { this.rows = []; }
+  getRange(row: number | string, col = 1, nRows = 1, nCols = 1) {
+    if (typeof row === 'string') return { setNumberFormat: () => undefined };
+    const sh = this;
+    const r0 = row - 1;
+    const c0 = col - 1;
+    const range = {
+      getValues: () => Array.from({ length: nRows }, (_, i) => Array.from({ length: nCols }, (_, j) => sh.rows[r0 + i]?.[c0 + j] ?? '')),
+      setValues: (v: Cell[][]) => {
+        v.forEach((line, i) => {
+          sh.rows[r0 + i] = sh.rows[r0 + i] ?? [];
+          line.forEach((x, j) => { sh.rows[r0 + i][c0 + j] = x; });
+        });
+        return range;
+      },
+      setFontWeight: () => range,
+      sort: ({ column }: { column: number }) => {
+        const part = sh.rows.slice(r0, r0 + nRows).sort((a, b) => String(a[column - 1]).localeCompare(String(b[column - 1])));
+        sh.rows.splice(r0, nRows, ...part);
+      },
+    };
+    return range;
+  }
+}
+
+function load() {
+  const sheets = new Map<string, FakeSheet>();
+  const props = new Map<string, string>([['CODICE', 'segreto']]);
+  const ctx = createContext({
+    SpreadsheetApp: {
+      getActive: () => ({
+        getSheetByName: (n: string) => sheets.get(n) ?? null,
+        insertSheet: (n: string) => { const s = new FakeSheet(n); sheets.set(n, s); return s; },
+      }),
+    },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k: string) => props.get(k) ?? null }) },
+    LockService: { getScriptLock: () => ({ waitLock: () => undefined, releaseLock: () => undefined }) },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (s: string) => ({ setMimeType: () => JSON.parse(s) }) },
+  });
+  runInContext(readFileSync(join(__dirname, '..', 'Code.gs'), 'utf8'), ctx);
+  const post = (body: object) => (ctx.doPost as (e: object) => { ok: boolean; errore?: string })({ postData: { contents: JSON.stringify(body) } });
+  return { sheets, post };
+}
+
+const day = (date: string, more: object = {}) => ({ date, status: 'completo', gaps: '', steps: 1000, kcal: 2000, carbs_g: 200, fat_g: 70, protein_g: 120, min_hr: 50, sleep_min: 420, ...more });
+/** The Giorni tab as objects keyed by header, without the "Aggiornato" time. */
+const giorni = (sheets: Map<string, FakeSheet>) => {
+  const [head, ...rows] = sheets.get('Giorni')!.rows;
+  return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]).filter(([h]) => h !== 'Aggiornato')));
+};
+
+describe('Code.gs', () => {
+  it('refuses a wrong code', () => {
+    const { post, sheets } = load();
+    expect(post({ codice: 'no', days: [day('2026-12-10')] })).toEqual({ ok: false, errore: 'codice' });
+    expect(sheets.size).toBe(0);
+  });
+
+  it('replaces a day already there instead of adding it twice, and keeps the days sorted', () => {
+    const { post, sheets } = load();
+    post({ codice: 'segreto', days: [day('2026-12-11'), day('2026-12-10')] });
+    expect(post({ codice: 'segreto', days: [day('2026-12-11', { steps: 5000 })] })).toMatchObject({ ok: true, scritti: { days: 1, nights: 0 } });
+    const rows = giorni(sheets);
+    expect(rows.map((r) => r.Data)).toEqual(['2026-12-10', '2026-12-11']);
+    expect(rows[1].Passi).toBe(5000);
+  });
+
+  it('keeps a column the app left out, and empties one sent as null', () => {
+    const { post, sheets } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10')] });
+    const { steps: _s, ...withoutSteps } = day('2026-12-10', { kcal: null });
+    post({ codice: 'segreto', days: [withoutSteps] });
+    expect(giorni(sheets)[0]).toMatchObject({ Passi: 1000, Kcal: '' });
+  });
+
+  it('a new day with a column left out gets an empty cell', () => {
+    const { post, sheets } = load();
+    const { min_hr: _m, ...row } = day('2026-12-10');
+    post({ codice: 'segreto', days: [row] });
+    expect(giorni(sheets)[0]['FC minima']).toBe('');
+  });
+
+  it('realigns a tab written with an older column order by header name', () => {
+    const { post, sheets } = load();
+    post({ codice: 'segreto', days: [day('2026-12-10')] });
+    const tab = sheets.get('Giorni')!;
+    // An older layout: Passi and Kcal swapped, plus a column that no longer exists.
+    tab.rows = [['Data', 'Kcal', 'Passi', 'Vecchia'], ['2026-12-09', 1800, 900, 'x']];
+    post({ codice: 'segreto', days: [day('2026-12-10')] });
+    const rows = giorni(sheets);
+    expect(rows[0]).toMatchObject({ Data: '2026-12-09', Passi: 900, Kcal: 1800 });
+    expect(rows[0]).not.toHaveProperty('Vecchia');
+    expect(rows[1]).toMatchObject({ Data: '2026-12-10', Passi: 1000 });
+  });
+});

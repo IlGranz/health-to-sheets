@@ -11,7 +11,8 @@
  *     open the app and tap "Incolla e collega". Do not share the link: it holds the secret code.
  *
  * Every sync replaces the rows it sends (same day, same sleep session), so syncing again never
- * duplicates anything. Rows the app does not send are left alone.
+ * duplicates anything. Rows the app does not send are left alone, and so are the columns it leaves
+ * out of a row (data it has no permission to read).
  */
 
 // Web app URL: Deploy > Manage deployments > URL (ends in /exec).
@@ -128,13 +129,17 @@ function upsert(tab, rows) {
   existing.forEach(function (r, i) { index[String(r[0])] = i; });
   const now = new Date();
   rows.forEach(function (row) {
-    const values = keys.map(function (k) {
+    const key = String(row[keys[0]]);
+    const old = key in index ? existing[index[key]] : null;
+    const values = keys.map(function (k, i) {
       if (k === 'updated') return now;
+      // A field the app left out was not read (no Health Connect permission for it): keep what the
+      // Sheet has. null means "no data that day" and empties the cell.
+      if (!(k in row)) return old ? old[i] : '';
       const v = row[k];
       return v === null || v === undefined ? '' : v;
     });
-    const key = String(values[0]);
-    if (key in index) existing[index[key]] = values;
+    if (old) existing[index[key]] = values;
     else { index[key] = existing.length; existing.push(values); }
   });
   const range = sh.getRange(2, 1, existing.length, width);
