@@ -78,6 +78,16 @@ describe('readRange', () => {
     expect(days[0]).toMatchObject({ date: '2026-12-10', steps: 8000, kcal: 700, protein_g: 20, fat_g: 10, carbs_g: 100, min_hr: 48, status: 'completo', gaps: '' });
   });
 
+  it('reads several days at a time and keeps them in date order', async () => {
+    mockStore = [steps(8, 100), steps(9, 200), steps(10, 300), steps(11, 400), steps(12, 500)];
+    const seen: number[] = [];
+    const { days } = await readRange('2026-12-08', '2026-12-12', new Set<DataType>(['Steps']), (n) => seen.push(n));
+    expect(days.map((d) => [d.date, d.steps])).toEqual([
+      ['2026-12-08', 100], ['2026-12-09', 200], ['2026-12-10', 300], ['2026-12-11', 400], ['2026-12-12', 500],
+    ]);
+    expect(seen).toEqual([1, 2, 3, 4, 5]);
+  });
+
   it('leaves out what it has no permission to read, so the Sheet keeps it, and sends null for no data', async () => {
     mockStore = [...heart(10, 0, 24)];
     const { days } = await readRange('2026-12-10', '2026-12-10', new Set<DataType>(['HeartRate', 'Nutrition']));

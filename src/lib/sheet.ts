@@ -45,8 +45,32 @@ export class SheetError extends Error {
   }
 }
 
-/** Sends the rows; the script upserts them (same day or same session: the row is replaced). */
+/** Days sent in one request: each request stays small and well inside the 60 s timeout, also on
+ *  the first sync (30 days) or a slow Sheet. */
+export const CHUNK_DAYS = 7;
+
+/** Sends the rows in blocks of CHUNK_DAYS days, each with the nights that end on those days; the
+ *  script upserts them (same day or same session: the row is replaced). If a block fails, the ones
+ *  before it are already written; sending again is safe, because nothing is ever duplicated. */
 export async function send(link: Link, days: DayRow[], nights: NightRow[]): Promise<{ days: number; nights: number }> {
+  const total = { days: 0, nights: 0 };
+  const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const left = new Set(nights);
+  for (let i = 0; i < sorted.length || (i === 0 && left.size); i += CHUNK_DAYS) {
+    const block = sorted.slice(i, i + CHUNK_DAYS);
+    const last = i + CHUNK_DAYS >= sorted.length;
+    // The last block also takes any night whose day is not among the days sent.
+    const dates = new Set(block.map((d) => d.date));
+    const blockNights = [...left].filter((n) => last || dates.has(n.night));
+    blockNights.forEach((n) => left.delete(n));
+    const r = await sendBlock(link, block, blockNights);
+    total.days += r.days;
+    total.nights += r.nights;
+  }
+  return total;
+}
+
+async function sendBlock(link: Link, days: DayRow[], nights: NightRow[]): Promise<{ days: number; nights: number }> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 60000);
   try {
