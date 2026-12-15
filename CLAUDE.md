@@ -77,8 +77,33 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 - Daily sleep: if Samsung Health wrote a session that night, only its sessions count. Otherwise all sources count.
 - Theme: Quiete's own `health` theme. First version (Quiete v0.4.2, 2026-12-14): light, misty grey-green, teal accent #2e6e69. On 2026-12-15 the owner kept the teal but found the other colors too close to Pasti e spesa, and chose "Fondale" among three palettes: dark, deep sea green-black `#0d1514`, light teal accent `#6cc3b8`, pastel status colors (Quiete v0.5.0); made more vivid the same night after the owner saw it on the phone (Quiete v0.5.2: cards `#1b2d2b`, teal `#4fd1c0`). `app.json` `userInterfaceStyle` is `dark`, `backgroundColor` `#0d1514`, and the status bar is `light`.
 - Package: `io.github.ilgranz.healthtosheets`, with the debug variant `.dev` from `plugins/with-dev-variant.js`. Build as in meals-and-groceries: write `android/local.properties` with cmake 3.31.6, then `assembleRelease -PreactNativeArchitectures=arm64-v8a`.
-  - `npx expo prebuild` also deletes `android/local.properties`, so rewrite it after every prebuild.
+  - Always `npx expo prebuild --platform android --no-clean`: without it prebuild deletes `android/` (see "Fast native rebuilds" below). If `android/` was regenerated, rewrite `android/local.properties`.
   - Do not pin `compileSdkVersion` to 36 as the react-native-health-connect docs suggest. Expo SDK 58 modules need 37, and the build fails with `checkReleaseAarMetadata`. `expo-build-properties` sets only `minSdkVersion: 26`. Most likely step 4 is the repo skeleton: `git init`, LICENSE, README, the Expo project, and the Apps Script file.
+
+### Fast native rebuilds (measured 2026-12-15)
+
+**`npx expo prebuild` cleans by default.** In this Expo CLI (`@expo/cli` 58.1.x, see `build/src/prebuild/index.js`: `clean: !args['--no-clean']`) a plain `npx expo prebuild` deletes and regenerates `android/`, with its Gradle state, `android/app/.cxx` and `local.properties`. Run from a script or an agent (not interactive) it does so without asking; run in a terminal it first asks about uncommitted git changes, which is why a prebuild can sit at 0% CPU (it is waiting for an answer: read it, never rerun it non-interactively). If an earlier delete stopped halfway (`EBUSY`), `android/` is left without its `build.gradle`, manifest or `MainApplication`, and the next prebuild calls it "malformed" and clears it again.
+
+**So always pass `--no-clean`.** After a change to `app.json`, icons, other resources or permissions:
+
+1. No other Gradle, java or clang process running (one build at a time on this PC).
+2. Back up `android/app/debug.keystore` (all three apps use the same Expo template key, SHA-1 of the file `c35d81edc0f9465ba2ab611b697d3aa49e012b5c`).
+3. `npx expo prebuild --platform android --no-clean` (about 20 s; keeps `android/`, its caches and `local.properties`).
+4. Check the keystore is unchanged and `android/local.properties` still points at CMake 3.31.6.
+5. `cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --max-workers=8` in the background, output to a log file.
+6. `adb install -r app/build/outputs/apk/release/app-release.apk`.
+
+Use `--clean` only after removing a native dependency. Never run `./gradlew --stop` (it stops every Gradle daemon on the PC, also other apps' builds); close shells sitting in `android/` instead.
+
+Outside the repo (2026-12-15): `%USERPROFILE%\.gradle\gradle.properties` has `org.gradle.caching=true` (Gradle build cache; it survives a regenerated `android/`), Windows' page file is 16-32 GB (with the old ~2 GB one, builds ran out of commit memory and the Gradle daemon or clang crashed), and the PC does not sleep on AC power. Metro ports: 8081 Meals, 8082 Gym, 8083 Health; check the port is free first.
+
+Measured on this PC, `arm64-v8a`, `--max-workers=8`:
+
+- Health, JS-only change: 54 s. After `--no-clean` prebuild with nothing changed: 19 s + 18 s.
+- Health, from scratch after `android/` was deleted: 4 min 26 s; with the Gradle build cache 3 min 27 s.
+- Gym, icon and version change: prebuild `--no-clean` 18 s + build 2 min 55 s + install = **3 min 17 s**.
+- The C++ of Reanimated, Worklets, Skia and expo-modules-core is most of a from-scratch build; CMake tasks are not cacheable, so the build cache saves only about a minute there.
+- The first build after a reboot is slower (cold Gradle daemon and Metro cache: Meals took 3 min 45 s for a JS-only change).
 
 ## Decisions
 
