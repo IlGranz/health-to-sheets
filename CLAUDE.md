@@ -71,7 +71,7 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
   - daily rows from aggregate reads;
   - sleep sessions from raw records, a night belonging to the day it ends;
   - `diagnose()`, raw records per source app.
-- `src/lib/sheet.ts`: the link (parsed like meals-and-groceries) kept in expo-secure-store, and the POST to the script.
+- `src/lib/sheet.ts`: the link (parsed like meals-and-groceries) kept in expo-secure-store, and the POST to the script, in blocks of 7 days with their nights (since 2026-12-15), so each request stays well inside the 60 s timeout. `readRange()` reads 3 days from Health Connect at a time.
 - `src/lib/days.ts`: local-day helpers.
 - `src/lib/autosync.ts`: the automatic daily sync (background task, retries, status). `index.js` imports it before the screen, because the task must be defined in the global scope.
 - `apps-script/Code.gs`: `impostaCodice`, and `doPost`, which upserts the `Giorni` tab (key: date) and the `Sonno` tab (key: Health Connect record id). This Sheet layout is **provisional**.

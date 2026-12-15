@@ -315,15 +315,26 @@ async function readNights(fromKey: string, toKey: string): Promise<NightRow[]> {
   return rows;
 }
 
+/** Days read from Health Connect at the same time. */
+const PARALLEL_DAYS = 3;
+
 /** Reads every day from `fromKey` to `toKey` (local dates, both included). */
 export async function readRange(fromKey: string, toKey: string, granted: Set<DataType>, onDay?: (n: number, of: number) => void) {
   const keys: string[] = [];
   for (let d = dayBounds(fromKey).start; dayKey(d) <= toKey; d = dayBounds(dayKey(d)).end) keys.push(dayKey(d));
-  const days: DayRow[] = [];
-  for (let i = 0; i < keys.length; i++) {
-    onDay?.(i + 1, keys.length);
-    days.push(await readDay(keys[i], granted));
-  }
+  // A few days at a time: most of the time is spent waiting on Health Connect, and a small number
+  // keeps clear of its read rate limits. The rows stay in date order.
+  const days: DayRow[] = new Array(keys.length);
+  let next = 0;
+  let done = 0;
+  const worker = async () => {
+    while (next < keys.length) {
+      const i = next++;
+      days[i] = await readDay(keys[i], granted);
+      onDay?.(++done, keys.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_DAYS, keys.length) }, worker));
   if (!granted.has('SleepSession')) return { days, nights: [] };
   const nights = await readNights(fromKey, toKey);
   // Daily sleep: the nights ending that day. When Samsung Health wrote one, only its sessions count,
