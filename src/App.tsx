@@ -9,11 +9,12 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import { StatusBar } from 'expo-status-bar';
 import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { AppState, ScrollView, Text, View, type ScrollViewInstance } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QTopBar, QUnfold, QuieteProvider, qFont, qTabBarSpace,
-  qText, qTopBarHeight, type QTabItem,
+  QBreathe, QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QSkeleton, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
+  qTabBarSpace, qText, qTokens, qTopBarHeight, useQ, type QTabItem,
 } from 'quiete';
 import { addDays, dayLabel, today } from './lib/days';
 import {
@@ -75,6 +76,61 @@ function Testata({ title, level, state }: { title: string; level?: Level; state?
  *  with the card's spacing inside it so that a hidden part takes no room. */
 function Pezzo({ show, children }: { show: boolean; children: React.ReactNode }) {
   return <QUnfold show={show} style={{ paddingTop: S[3], gap: S[3] }}>{children}</QUnfold>;
+}
+
+/** A short wait inside a card: the Breathe cloud with its line of text. */
+function Attesa({ children }: { children: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[3] }}>
+      <QBreathe size={56} label={children} />
+      <Testo muted>{children}</Testo>
+    </View>
+  );
+}
+
+/** The Page move for tabs: the new tab slides 24px in from the side of its tab while it fades in
+ *  (dur-slow, ease-soft), and the old one leaves the other way, faster (dur-slow x 0.6, ease-exit).
+ *  Reduced motion: a dur-quick fade of the new tab only. The old tab is drawn on top of the new one
+ *  while it leaves, so the scroll content keeps the new tab's height. */
+const PAGE_SHIFT = 24;
+function Pagina({ children, dir, enter }: { children: React.ReactNode; dir: number; enter: boolean }) {
+  const { reduce } = useQ();
+  const v = useSharedValue(enter ? 0 : 1);
+  useEffect(() => {
+    if (enter) v.value = withTiming(1, { duration: reduce ? qTokens.duration.quick : qTokens.duration.slow, easing: qEase.soft });
+  }, [enter, reduce, v]);
+  const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: reduce ? 0 : dir * PAGE_SHIFT * (1 - v.value) }] }));
+  return <Animated.View style={[{ gap: S[5] }, a]}>{children}</Animated.View>;
+}
+function PaginaUscente({ children, dir }: { children: React.ReactNode; dir: number }) {
+  const v = useSharedValue(1);
+  useEffect(() => {
+    v.value = withTiming(0, { duration: qTokens.duration.slow * 0.6, easing: qEase.exit });
+  }, [v]);
+  const a = useAnimatedStyle(() => ({ opacity: v.value, transform: [{ translateX: dir * PAGE_SHIFT * (1 - v.value) }] }));
+  return (
+    <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: 0, left: 0, right: 0, gap: S[5] }, a]}>
+      {children}
+    </Animated.View>
+  );
+}
+function Pagine({ index, pages }: { index: number; pages: React.ReactNode[] }) {
+  const { reduce } = useQ();
+  const [state, setState] = useState<{ cur: number; prev: number | null }>({ cur: index, prev: null });
+  if (state.cur !== index) setState({ cur: index, prev: state.cur });
+  useEffect(() => {
+    if (state.prev === null) return;
+    const t = setTimeout(() => setState((s) => (s.cur === index ? { cur: s.cur, prev: null } : s)), qTokens.duration.slow);
+    return () => clearTimeout(t);
+  }, [state.prev, index]);
+  // The new tab comes from the side of its tab: a tab to the right enters from the right.
+  const dir = state.prev === null ? 1 : index > state.prev ? 1 : -1;
+  return (
+    <View style={{ gap: S[5] }}>
+      <Pagina key={index} dir={dir} enter={state.prev !== null}>{pages[index]}</Pagina>
+      {state.prev !== null && !reduce ? <PaginaUscente key={`out${state.prev}`} dir={-dir}>{pages[state.prev]}</PaginaUscente> : null}
+    </View>
+  );
 }
 
 /** One line of the status summary: what it is on the left, how it stands on the right. */
@@ -272,10 +328,10 @@ function Schermata() {
 
       <QCard>
         <QLabel>Stato</QLabel>
-        <Pezzo show={!healthLevel}><Testo muted>Controllo Health Connect…</Testo></Pezzo>
+        <Pezzo show={!healthLevel}><QSkeleton rows={3} label="Controllo Health Connect" /></Pezzo>
         <Pezzo show={!!healthLevel}><Riga label="Health Connect" level={healthLevel ?? 'ok'} state={healthState} /></Pezzo>
-        <Pezzo show><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
-        <Pezzo show={!!batteryLevel}><Riga label="Batteria" level={batteryLevel ?? 'ok'} state={batteryState} /></Pezzo>
+        <Pezzo show={!!healthLevel}><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
+        <Pezzo show={!!healthLevel && !!batteryLevel}><Riga label="Batteria" level={batteryLevel ?? 'ok'} state={batteryState} /></Pezzo>
         <Pezzo show={overall !== 'ok' && !!link}>
           <QButton block variant="soft" label="Sistema nelle impostazioni" onPress={() => vai(1)} />
         </Pezzo>
@@ -291,7 +347,7 @@ function Schermata() {
       <QCard>
         <Testata title="Health Connect" level={healthLevel ?? undefined} state={healthLevel ? healthState : undefined} />
         <Pezzo show={!!healthError}><Testo danger>{healthError}</Testo></Pezzo>
-        <Pezzo show={!health && !healthError}><Testo muted>Controllo Health Connect…</Testo></Pezzo>
+        <Pezzo show={!health && !healthError}><Attesa>Controllo Health Connect…</Attesa></Pezzo>
         <Pezzo show={!!health && !health.available}><Testo danger>{health && !health.available ? health.reason : ''}</Testo></Pezzo>
         <Pezzo show={healthMissing}>
           <Testo muted>{`Mancano: ${missingText}.`}</Testo>
@@ -371,7 +427,7 @@ function Schermata() {
             <QButton small variant="soft" label="Giorno dopo" onPress={() => leggiGiorno(addDays(day, 1))} disabled={day >= today()} />
           </View>
         </Pezzo>
-        <Pezzo show={diagBusy}><Testo muted>Leggo…</Testo></Pezzo>
+        <Pezzo show={diagBusy}><Attesa>Leggo…</Attesa></Pezzo>
         <Pezzo show={!!diagError}><Testo danger>{diagError}</Testo></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
         <Pezzo show={!!diag}>
@@ -421,7 +477,7 @@ function Schermata() {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
       >
-        {page === 0 ? sincronizzaPage : page === 1 ? impostazioniPage : diagnosiPage}
+        <Pagine index={page} pages={[sincronizzaPage, impostazioniPage, diagnosiPage]} />
       </ScrollView>
       <QTopBar title={titles[page]} topInset={insets.top} />
       <QFloatingTabBar iconOnly bottomInset={insets.bottom} items={TABS} index={page} onChange={vai} />

@@ -107,7 +107,7 @@ The owner first said "Kotlin for the backend?". They also asked to use their Rea
 Sources and rerunnable test: feasibility report section F (F1–F3), test T6.
 
 **Decided** (the owner answered "Sì, Expo"):
-- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **commit `e4d6909` of IlGranz/quiete (version 0.5.2, no tag yet)** (v0.4.1 was the first MIT-licensed tag; v0.4.2 adds the `health` theme and the Unfold move; v0.5.0 makes `health` dark; v0.5.1 adds `block` to `QLoadingButton`; v0.5.2 makes `health` more vivid: lighter cards, teal `#4fd1c0`, brighter states). This is the same stack and build process as meals-and-groceries.
+- The app: Expo + React Native + TypeScript, with quiete for the UI, pinned to **tag `v0.5.2` of IlGranz/quiete (commit `e4d6909`)** (v0.4.1 was the first MIT-licensed tag; v0.4.2 adds the `health` theme and the Unfold move; v0.5.0 makes `health` dark; v0.5.1 adds `block` to `QLoadingButton`; v0.5.2 makes `health` more vivid: lighter cards, teal `#4fd1c0`, brighter states). This is the same stack and build process as meals-and-groceries.
 - Health Connect access: `react-native-health-connect` 5.2.0 (MIT). Version 6.0.0 needs react-native ≥ 0.89, and the owner's stack is on 0.88. Version 5.2.0 has `READ_HEALTH_DATA_HISTORY` and `READ_HEALTH_DATA_IN_BACKGROUND`, and ships an Expo config plugin (`app.plugin.js`). Verified on 2026-12-14 with the npm registry and the GitHub API.
 - The Sheet side: Apps Script (JavaScript). Reuse the pattern of `D:\dev\meals-and-groceries\apps-script\Codice.gs`: a secret code created by an `impostaCodice` function, and a link the user pastes in the app.
 - Kotlin only if a custom native module turns out to be necessary.
