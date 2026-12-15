@@ -46,8 +46,8 @@ const TABS: QTabItem[] = [
   { label: 'Diagnosi', icon: (color, size) => <Stethoscope color={color} size={size} strokeWidth={ICON.stroke} /> },
 ];
 
-function Testo({ children, muted, danger }: { children: React.ReactNode; muted?: boolean; danger?: boolean }) {
-  return <Text style={[qText.body, { color: danger ? C.danger : muted ? C.inkMuted : C.ink }]}>{children}</Text>;
+function Testo({ children, muted, danger, small }: { children: React.ReactNode; muted?: boolean; danger?: boolean; small?: boolean }) {
+  return <Text style={[small ? qText.caption : qText.body, { color: danger ? C.danger : muted ? C.inkMuted : C.ink }]}>{children}</Text>;
 }
 
 /** A dot and a word in the level's color: "Tutto a posto", "Da sistemare", "Attiva". */
@@ -80,9 +80,9 @@ function Pezzo({ show, children }: { show: boolean; children: React.ReactNode })
 /** One line of the status summary: what it is on the left, how it stands on the right. */
 function Riga({ label, level, state }: { label: string; level: Level; state: string }) {
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S[3], paddingVertical: S[1] }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: S[3], paddingTop: S[3], borderTopWidth: 1, borderTopColor: C.line }}>
       <Text style={[qText.body, { color: C.ink, flexShrink: 1 }]}>{label}</Text>
-      <Stato level={level}>{state}</Stato>
+      <Text style={[qText.callout, qFont('700'), { color: LEVEL_COLOR[level] }]}>{state}</Text>
     </View>
   );
 }
@@ -236,12 +236,12 @@ function Schermata() {
     <>
       <QCard>
         <QLabel>Foglio Google</QLabel>
-        <Text style={[qText.title1, { color: LEVEL_COLOR[overall] }]}>{overallState}</Text>
+        <Text style={[qText.title1, { color: LEVEL_COLOR[overall], marginTop: S[1] }]}>{overallState}</Text>
         <Pezzo show={!!link}>
-          <Testo>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
+          <Testo muted small>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
         </Pezzo>
         <Pezzo show={!!link && !!last?.ok}>
-          <Testo muted>{last?.ok ? `Automatica: ${when(last.at)}.` : ''}</Testo>
+          <Testo muted small>{last?.ok ? `Automatica: ${when(last.at)}.` : ''}</Testo>
         </Pezzo>
         <Pezzo show={!!link && !!last && !last.ok}>
           <Testo danger>{last && !last.ok ? `Automatica non riuscita ${when(last.at)}. ${last.reason}` : ''}</Testo>
@@ -271,7 +271,7 @@ function Schermata() {
       </QCard>
 
       <QCard>
-        <Testata title="Stato" />
+        <QLabel>Stato</QLabel>
         <Pezzo show={!healthLevel}><Testo muted>Controllo Health Connect…</Testo></Pezzo>
         <Pezzo show={!!healthLevel}><Riga label="Health Connect" level={healthLevel ?? 'ok'} state={healthState} /></Pezzo>
         <Pezzo show><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
