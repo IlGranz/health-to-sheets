@@ -13,17 +13,19 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type Sh
 import { AppState, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  QBreathe, QButton, QCard, QField, QFloatingTabBar, QLabel, QLoadingButton, QSkeleton, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
+  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
   qTabBarSpace, qText, qTokens, qTopBarHeight, useQ, type QTabItem,
 } from 'quiete';
-import { addDays, dayLabel, today } from './lib/days';
+import { addDays, dayLabel, localTime, today } from './lib/days';
 import {
   TYPES, TYPE_LABEL, askPermissions, checkHealth, diagnose, openHealthConnectSettings, readRange,
   type Diagnosis, type HealthState,
 } from './lib/health';
 import {
-  SheetError, forgetLink, loadLastSync, loadLink, parseLink, saveLastSync, saveLink, send, type Link,
+  SheetError, forgetLink, loadLastSent, loadLastSync, loadLink, parseLink, saveLastSent, saveLastSync, saveLink, send, type LastSent, type Link,
 } from './lib/sheet';
+import { coverageText, sentText } from './lib/freshness';
+import { setHapticsEnabled, useHapticsEnabled } from './lib/haptics';
 import {
   AUTO_DAYS, START_HOUR, allowRetryNow, backgroundTasksAllowed, loadAutoStatus, startAutoSync, stopAutoSync, type AutoStatus,
 } from './lib/autosync';
@@ -180,6 +182,10 @@ function Schermata() {
   const [linkText, setLinkText] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string | null>(null);
+  const [lastSent, setLastSent] = useState<LastSent | null>(null);
+  const [loaded, setLoaded] = useState(false); // the stored dates are read: until then no date is shown, so none fades in at start
+  const [details, setDetails] = useState(false); // the technical status rows, when everything is fine
+  const hapticsOn = useHapticsEnabled();
   const [progress, setProgress] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<'unreachable' | null>(null); // the manual sync's last failure, only "Foglio non raggiungibile"
   const [firstDone, setFirstDone] = useState(false); // the first successful send, shown for a few seconds
@@ -195,7 +201,7 @@ function Schermata() {
   /** What can change outside the app: the automatic sync's outcome and the battery setting. */
   const refreshAuto = useCallback(() => {
     allowRetryNow().catch(() => undefined).then(loadAutoStatus).then(setAuto);
-    loadLastSync().then(setLastSync);
+    Promise.all([loadLastSync(), loadLastSent()]).then(([l, t]) => { setLastSync(l); setLastSent(t); setLoaded(true); }, () => setLoaded(true));
     Battery.isBatteryOptimizationEnabledAsync().then(setBatteryOptimized, () => setBatteryOptimized(null));
     backgroundTasksAllowed().then(setTasksAllowed, () => setTasksAllowed(true));
   }, []);
@@ -258,6 +264,7 @@ function Schermata() {
     await stopAutoSync().catch(() => undefined);
     setLink(null);
     setLastSync(null);
+    setLastSent(null);
     setAuto(null);
   };
 
@@ -273,7 +280,10 @@ function Schermata() {
       setProgress('Scrivo nel Foglio…');
       const r = await send(link, days, nights);
       await saveLastSync(to);
+      const sent: LastSent = { at: localTime(new Date()), how: 'manual' };
+      await saveLastSent(sent);
       setLastSync(to);
+      setLastSent(sent);
       setProgress(`Scritti ${r.days} giorni e ${r.nights} notti.`);
       if (first) {
         setFirstDone(true);
@@ -324,7 +334,7 @@ function Schermata() {
   const batteryState = batteryOptimized ? 'Ottimizzata' : 'Senza limiti';
   const levels = [link ? 'ok' : 'warn', healthLevel, autoLevel, batteryLevel].filter((l): l is Level => !!l);
   const overall: Level = levels.includes('error') ? 'error' : levels.includes('warn') ? 'warn' : 'ok';
-  const overallState = overall === 'ok' ? 'Tutto a posto' : overall === 'warn' ? 'Da sistemare' : 'Da controllare';
+  const overallState = overall === 'ok' ? 'Configurazione a posto' : overall === 'warn' ? 'Da sistemare' : 'Da controllare';
 
   // Illustrated states of the first page. The heart only replaces the warning when the missing
   // Sheet is the only one; any other problem keeps its usual words.
@@ -333,6 +343,12 @@ function Schermata() {
   const primaRiuscita = !!link && firstDone && !syncError;
   const foglioPronto = !!link && !lastSync && overall === 'ok' && !progress && !syncError && !firstDone;
   const reteKo = !!link && syncError === 'unreachable';
+
+  // The headline: how far the Sheet is covered. Before the first sync, or while the dates load, a plain title.
+  const copertura = link && loaded && lastSync && !reteKo ? coverageText(lastSync, today()) : null;
+  const titoloOk = !!link && !lastSync && overall === 'ok';
+  // With everything working the technical rows fold into one quiet line.
+  const quieto = overall === 'ok' && !!link;
 
   const vai = (i: number) => {
     setPage(i);
@@ -345,10 +361,20 @@ function Schermata() {
         <Pezzo show={primaRiuscita}><Cuore source={ART.primaRiuscita} width={144} /></Pezzo>
         <Pezzo show={reteKo}><Cuore source={ART.erroreRete} width={144} /></Pezzo>
         <QLabel>Foglio Google</QLabel>
-        <QUnfold show={!soloCollega} style={{ paddingTop: S[1] }}>
-          <Text style={[qText.title1, { color: foglioPronto ? C.ink : reteKo ? C.danger : LEVEL_COLOR[overall] }]}>
-            {foglioPronto ? 'Foglio collegato' : reteKo ? 'Foglio non raggiungibile' : overallState}
+        <QUnfold show={!soloCollega && !copertura} style={{ paddingTop: S[1] }}>
+          <Text style={[qText.title1, { color: reteKo ? C.danger : titoloOk ? C.ink : LEVEL_COLOR[overall] }]}>
+            {reteKo ? 'Foglio non raggiungibile' : titoloOk ? 'Foglio collegato' : overallState}
           </Text>
+        </QUnfold>
+        {/* The date the Sheet covers is the headline. It is drawn only once the stored dates are read, and
+            fades only when a successful sync changes it. */}
+        <QUnfold show={!!copertura} style={{ paddingTop: S[1] }}>
+          {copertura ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' }} accessible accessibilityLabel={`Dati fino ${copertura}`}>
+              <Text style={[qText.title1, { color: C.ink }]}>Dati fino </Text>
+              <QNumber value={copertura} mode="fade" style={qText.title1} color={C.ink} />
+            </View>
+          ) : null}
         </QUnfold>
         <QUnfold show={soloCollega} style={{ paddingTop: S[1] }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[3] }}>
@@ -356,17 +382,27 @@ function Schermata() {
             <Text style={[qText.title1, { color: C.ink, flexShrink: 1 }]}>Collega il Foglio</Text>
           </View>
         </QUnfold>
-        <Pezzo show={!!link}>
-          <Testo muted small>{lastSync ? `Aggiornato fino a ${dayLabel(lastSync)}.` : `Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
+        {/* A warning or an error stays in front, in its color; a working setup says nothing here. */}
+        <Pezzo show={!!copertura && overall !== 'ok'}>
+          <Text style={[qText.callout, qFont('700'), { color: LEVEL_COLOR[overall] }]}>{overallState}</Text>
         </Pezzo>
-        <Pezzo show={!!link && !!last?.ok}>
-          <Testo muted small>{last?.ok ? `Automatica: ${when(last.at)}.` : ''}</Testo>
+        <Pezzo show={!!link && loaded && !lastSync}>
+          <Testo muted small>{`Mai sincronizzato. La prima volta manda gli ultimi ${FIRST_DAYS} giorni.`}</Testo>
+        </Pezzo>
+        <Pezzo show={!!link && !!lastSent}>
+          {lastSent ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' }} accessible accessibilityLabel={`Ultimo invio: ${sentText(lastSent, today())}`}>
+              <Text style={[qText.caption, { color: C.inkMuted }]}>Ultimo invio: </Text>
+              <QNumber value={sentText(lastSent, today())} mode="fade" style={qText.caption} color={C.inkMuted} />
+            </View>
+          ) : null}
         </Pezzo>
         <Pezzo show={!!link && !!last && !last.ok}>
           <Testo danger>{last && !last.ok ? `Automatica non riuscita ${when(last.at)}. ${last.reason}` : ''}</Testo>
         </Pezzo>
         <Pezzo show={!!link}>
-          <QLoadingButton block label={reteKo ? 'Riprova' : 'Sincronizza'} doneText="Fatto" errorText="Non riuscito" onPress={sincronizza} />
+          {/* A manual sync that works ends with a soft haptic; the automatic sync never vibrates. */}
+          <QLoadingButton block label={reteKo ? 'Riprova' : 'Sincronizza'} doneText="Fatto" errorText="Non riuscito" pressHaptic="selection" successHaptic="light" onPress={sincronizza} />
         </Pezzo>
         <QUnfold show={!!link && !!progress} style={{ paddingTop: S[2] }}>
           <Text style={[qText.body, { color: C.inkMuted, textAlign: 'center' }]}>{progress}</Text>
@@ -392,9 +428,15 @@ function Schermata() {
       <QCard>
         <QLabel>Stato</QLabel>
         <Pezzo show={!healthLevel}><QSkeleton rows={3} label="Controllo Health Connect" /></Pezzo>
-        <Pezzo show={!!healthLevel}><Riga label="Health Connect" level={healthLevel ?? 'ok'} state={healthState} /></Pezzo>
-        <Pezzo show={!!healthLevel}><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
-        <Pezzo show={!!healthLevel && !!batteryLevel}><Riga label="Batteria" level={batteryLevel ?? 'ok'} state={batteryState} /></Pezzo>
+        <Pezzo show={!!healthLevel && quieto && !details}>
+          <Testo muted>Configurazione a posto: Health Connect, sincronizzazione automatica e batteria.</Testo>
+        </Pezzo>
+        <Pezzo show={!!healthLevel && (!quieto || details)}><Riga label="Health Connect" level={healthLevel ?? 'ok'} state={healthState} /></Pezzo>
+        <Pezzo show={!!healthLevel && (!quieto || details)}><Riga label="Sincronizzazione automatica" level={autoLevel} state={autoState} /></Pezzo>
+        <Pezzo show={!!healthLevel && !!batteryLevel && (!quieto || details)}><Riga label="Batteria" level={batteryLevel ?? 'ok'} state={batteryState} /></Pezzo>
+        <Pezzo show={!!healthLevel && quieto}>
+          <QButton small variant="ghost" label={details ? 'Nascondi i dettagli' : 'Mostra i dettagli'} onPress={() => setDetails((v) => !v)} />
+        </Pezzo>
         <Pezzo show={overall !== 'ok' && !!link}>
           <QButton block variant="soft" label="Sistema nelle impostazioni" onPress={() => vai(1)} />
         </Pezzo>
@@ -471,6 +513,20 @@ function Schermata() {
       </QCard>
 
       <QCard>
+        <Testata title="Vibrazione" />
+        <Pezzo show>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[3] }}>
+            <View style={{ flex: 1 }}><Testo muted>Una breve vibrazione ai tocchi e, morbida, quando una sincronizzazione manuale riesce. Quella automatica non vibra.</Testo></View>
+            <QSwitch label="Vibrazione" value={hapticsOn} onValueChange={setHapticsEnabled} />
+          </View>
+        </Pezzo>
+        <Pezzo show={hapticsOn}>
+          <Testo muted small>Prova le intensità</Testo>
+          <QHapticTester />
+        </Pezzo>
+      </QCard>
+
+      <QCard>
         <Testata title="Foglio Google" level={link ? 'ok' : 'warn'} state={link ? 'Collegato' : 'Non collegato'} />
         <Pezzo show={!!link}><QButton block variant="ghost" label="Scollega il Foglio" onPress={scollega} /></Pezzo>
         <Pezzo show={!link}><QButton block variant="soft" label="Collega il Foglio" onPress={() => vai(0)} /></Pezzo>
@@ -524,9 +580,10 @@ function Schermata() {
 }
 
 export default function App() {
+  const haptics = useHapticsEnabled();
   return (
     <SafeAreaProvider>
-      <QuieteProvider theme={APP_THEME}>
+      <QuieteProvider theme={APP_THEME} haptics={haptics}>
         <StatusBar style="light" />
         <Schermata />
       </QuieteProvider>

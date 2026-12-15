@@ -13,7 +13,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 import { addDays, dayKey, localTime } from './days';
 import { checkHealth, readRange } from './health';
-import { SheetError, loadLastSync, loadLink, saveLastSync, send } from './sheet';
+import { SheetError, loadLastSync, loadLink, saveLastSent, saveLastSync, send } from './sheet';
 
 export const AUTO_TASK = 'sincronizzazione-automatica';
 /** Not before this local hour: most of yesterday's data is in Health Connect by then. */
@@ -134,6 +134,7 @@ export async function runAutoSync(now = new Date()) {
   try {
     const r = await sendDays(from, to);
     s.last = { ok: true, at: localTime(new Date()), from, to, days: r.days, nights: r.nights };
+    await saveLastSent({ at: s.last.at, how: 'auto' });
     s.okDay = today;
     // The button's next sync can start from here.
     const last = await loadLastSync();

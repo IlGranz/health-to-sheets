@@ -62,6 +62,14 @@ Owner-specific findings, with real values, dates and the owner's own Sheets, are
 - **Testing from adb (release build):** put the app in the background, then `adb shell dumpsys jobscheduler | grep "androidx.work.systemjobscheduler:u0a"` to find the job id, then `adb shell cmd jobscheduler run -f -n androidx.work.systemjobscheduler io.github.ilgranz.healthtosheets <id>`. A run after a success on the same day only records the run time.
 - `Code.gs` did not change.
 
+### First page: data date, last send, haptics (2026-12-15, Quiete phase 3)
+
+- The headline is "Dati fino a ieri/oggi/al 14 dic": the last day the Sheet holds (`lastSync`). "Ultimo invio: oggi alle 04:12, automatico" is when the last successful send happened (SecureStore `lastSent`, written by the button and by the automatic sync). They differ: after the 04:12 automatic sync the Sheet covers until yesterday. `src/lib/freshness.ts` builds both texts.
+- Both lines are `QNumber mode="fade"` and are drawn only once the stored dates are read, so they fade only when a successful sync changes them, never at start.
+- The old "Tutto a posto" is now "Configurazione a posto" and is not the headline: warnings and errors ("Da sistemare", "Da controllare") stay in front in their color; with everything fine the three technical rows fold into one line ("Mostra i dettagli").
+- Haptics: a manual sync that works plays a soft one (`successHaptic="light"`); the automatic sync never vibrates (it does not touch Quiete; a test guards it). Impostazioni has a "Vibrazione" switch (SecureStore `haptics`) and `QHapticTester` to feel the intensities.
+- Quiete is pinned to a commit (no tag yet): `QNumber`, `QHapticTester` and the `QLoadingButton` haptic props are under "Unreleased" in its CHANGELOG.
+
 ### Prototype layout (2026-12-14)
 
 - `src/App.tsx`: one screen with three pages under Quiete's floating tab bar (icons only, lucide-react-native) and the page title in the `QTopBar` oval:
