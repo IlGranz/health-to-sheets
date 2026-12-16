@@ -10,10 +10,10 @@ import { StatusBar } from 'expo-status-bar';
 import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
-import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QMascot, QMascotMotion, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
+  QAbout, QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QMascot, QMascotMotion, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
   qTabBarSpace, qText, qTokens, qTopBarHeight, useQ, type QTabItem,
 } from 'quiete';
 import { motion } from '../assets/motion/motion';
@@ -60,6 +60,28 @@ function Stato({ level, children }: { level: Level; children: string }) {
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[2] }}>
       <View style={{ width: S[2], height: S[2], borderRadius: R.full, backgroundColor: color }} />
       <Text style={[qText.callout, qFont('700'), { color }]}>{children}</Text>
+    </View>
+  );
+}
+
+/** The dot of the Stato card. After a manual send that worked it beats once: a ring leaves it,
+ *  grows to three times its size and fades (480 ms). Never on an error, while loading, after the
+ *  automatic sync or when the app comes back: only `beat` changing makes it beat. Still with
+ *  reduced motion. */
+function PuntoStato({ level, beat }: { level: Level; beat: number }) {
+  const { reduce } = useQ();
+  const ring = useSharedValue(1);
+  useEffect(() => {
+    if (!beat || reduce) return;
+    ring.value = 0;
+    ring.value = withTiming(1, { duration: 480, easing: Easing.out(Easing.quad) });
+  }, [beat, reduce, ring]);
+  const color = LEVEL_COLOR[level];
+  const ringStyle = useAnimatedStyle(() => ({ opacity: ring.value >= 1 ? 0 : 0.9 * (1 - ring.value), transform: [{ scale: 1 + 2 * ring.value }] }));
+  return (
+    <View style={{ width: 10, height: 10 }}>
+      <View style={{ width: 10, height: 10, borderRadius: R.full, backgroundColor: color }} />
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: R.full, borderWidth: 1, borderColor: color }, ringStyle]} />
     </View>
   );
 }
@@ -141,20 +163,24 @@ function Scena({ i, active, pos, reduce, children }: { i: number; active: boolea
     </Animated.View>
   );
 }
-function Pagine({ index, pages, insets }: { index: number; pages: React.ReactNode[]; insets: { top: number; bottom: number } }) {
+/** `at`: where each page sits on the line the position moves along (by default its index). A page
+ *  reached from another one, not from the tab bar, sits between them, so no third page shows on
+ *  the way. */
+function Pagine({ index, pages, insets, at }: { index: number; pages: React.ReactNode[]; insets: { top: number; bottom: number }; at?: number[] }) {
   const { reduce } = useQ();
-  const pos = useSharedValue(index);
+  const place = (i: number) => at?.[i] ?? i;
+  const pos = useSharedValue(place(index));
   useEffect(() => {
-    pos.value = withTiming(index, reduce ? { duration: qTokens.duration.quick, easing: Easing.linear } : { duration: qTokens.duration.slow, easing: qEase.soft });
-  }, [index, reduce, pos]);
+    pos.value = withTiming(place(index), reduce ? { duration: qTokens.duration.quick, easing: Easing.linear } : { duration: qTokens.duration.slow, easing: qEase.soft });
+  }, [index, reduce, pos]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <View style={{ flex: 1 }}>
       {pages.map((page, i) => (
-        <Scena key={i} i={i} active={i === index} pos={pos} reduce={reduce}>
+        <Scena key={i} i={place(i)} active={i === index} pos={pos} reduce={reduce}>
           <ScrollView
             style={{ flex: 1 }}
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
+            contentContainerStyle={{ flexGrow: 1, paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
           >
             <InPagina.Provider value={i === index}>{page}</InPagina.Provider>
           </ScrollView>
@@ -174,6 +200,18 @@ function Riga({ label, level, state }: { label: string; level: Level; state: str
   );
 }
 
+// The date the Sheet covers is the data of the page: 28/800 with tabular figures (step 15).
+const DATA = { ...qText.title1, ...qFont('800'), fontVariant: ['tabular-nums' as const] };
+
+// Informazioni, from Impostazioni. Scene "Spalla a spalla": the heart's happy bounce, then Sassolino.
+const ABOUT_ART = {
+  idle: motion.idle.frames[0],
+  pose: require('../assets/poses/heart-happy.png'),
+  pebble: require('../assets/poses/pebble-idle.png'),
+  happy: motion.happy,
+};
+const INFO = 3; // the page after the three tabs, opened from Impostazioni
+
 function Schermata() {
   const insets = useSafeAreaInsets();
   const [page, setPage] = useState(0);
@@ -190,6 +228,7 @@ function Schermata() {
   const [progress, setProgress] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<'unreachable' | null>(null); // the manual sync's last failure, only "Foglio non raggiungibile"
   const [firstDone, setFirstDone] = useState(false); // the first successful send, shown for a few seconds
+  const [beat, setBeat] = useState(0); // counts the manual sends that worked: the Stato dot beats once for each
   const [day, setDay] = useState(today());
   const [diag, setDiag] = useState<Diagnosis[] | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
@@ -286,6 +325,7 @@ function Schermata() {
       setLastSync(to);
       setLastSent(sent);
       setProgress(`Scritti ${r.days} giorni e ${r.nights} notti.`);
+      setBeat((n) => n + 1);
       if (first) {
         setFirstDone(true);
         setTimeout(() => setFirstDone(false), 6000);
@@ -355,6 +395,13 @@ function Schermata() {
     setPage(i);
   };
 
+  // Informazioni is a page under Impostazioni: back (the arrow or Android's back) returns there.
+  useEffect(() => {
+    if (page !== INFO) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setPage(1); return true; });
+    return () => sub.remove();
+  }, [page]);
+
   const sincronizzaPage = (
     <>
       <QCard>
@@ -372,8 +419,8 @@ function Schermata() {
         <QUnfold show={!!copertura} style={{ paddingTop: S[1] }}>
           {copertura ? (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' }} accessible accessibilityLabel={`Dati fino ${copertura}`}>
-              <Text style={[qText.title1, { color: C.ink }]}>Dati fino </Text>
-              <QNumber value={copertura} mode="fade" style={qText.title1} color={C.ink} />
+              <Text style={[DATA, { color: C.ink }]}>Dati fino </Text>
+              <QNumber value={copertura} mode="fade" style={DATA} color={C.ink} />
             </View>
           ) : null}
         </QUnfold>
@@ -427,7 +474,10 @@ function Schermata() {
       </QCard>
 
       <QCard>
-        <QLabel>Stato</QLabel>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: S[2] }}>
+          {healthLevel ? <PuntoStato level={overall} beat={beat} /> : null}
+          <QLabel>Stato</QLabel>
+        </View>
         <Pezzo show={!healthLevel}><QSkeleton rows={3} label="Controllo Health Connect" /></Pezzo>
         <Pezzo show={!!healthLevel && quieto && !details}>
           <Testo muted>Configurazione a posto: Health Connect, sincronizzazione automatica e batteria.</Testo>
@@ -532,7 +582,18 @@ function Schermata() {
         <Pezzo show={!!link}><QButton block variant="ghost" label="Scollega il Foglio" onPress={scollega} /></Pezzo>
         <Pezzo show={!link}><QButton block variant="soft" label="Collega il Foglio" onPress={() => vai(0)} /></Pezzo>
       </QCard>
+
+      <View style={{ alignItems: 'center', gap: S[2] }}>
+        <QButton small variant="soft" label="Informazioni" onPress={() => vai(INFO)} />
+        <Testo muted small>{`Versione ${Application.nativeApplicationVersion ?? ''}`}</Testo>
+      </View>
     </>
+  );
+
+  const informazioniPage = (
+    <View style={{ flexGrow: 1, justifyContent: 'center' }}>
+      <QAbout scene="health" art={ABOUT_ART} name="Health to Sheets" version={`Versione ${Application.nativeApplicationVersion ?? ''}`.trim()} focused={page === INFO} mascotLabel="Il cuore" />
+    </View>
   );
 
   const diagnosiPage = (
@@ -569,13 +630,13 @@ function Schermata() {
     </>
   );
 
-  const titles = ['Health to Sheets', 'Impostazioni', 'Diagnosi'];
+  const titles = ['Health to Sheets', 'Impostazioni', 'Diagnosi', 'Informazioni'];
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <Pagine index={page} pages={[sincronizzaPage, impostazioniPage, diagnosiPage]} insets={insets} />
-      <QTopBar title={titles[page]} topInset={insets.top} />
-      <QFloatingTabBar iconOnly bottomInset={insets.bottom} items={TABS} index={page} onChange={vai} />
+      <Pagine index={page} pages={[sincronizzaPage, impostazioniPage, diagnosiPage, informazioniPage]} at={[0, 1, 2, 1.5]} insets={insets} />
+      <QTopBar title={titles[page]} onBack={page === INFO ? () => setPage(1) : undefined} topInset={insets.top} />
+      <QFloatingTabBar iconOnly bottomInset={insets.bottom} items={TABS} index={page === INFO ? 1 : page} onChange={vai} />
     </View>
   );
 }
