@@ -8,12 +8,12 @@ import * as Clipboard from 'expo-clipboard';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { StatusBar } from 'expo-status-bar';
 import { RefreshCw, Settings2, Stethoscope } from 'lucide-react-native';
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
-import { AppState, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QMascotMotion, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
+  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QMascot, QMascotMotion, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
   qTabBarSpace, qText, qTokens, qTopBarHeight, useQ, type QTabItem,
 } from 'quiete';
 import { motion } from '../assets/motion/motion';
@@ -80,20 +80,21 @@ function Pezzo({ show, children }: { show: boolean; children: React.ReactNode })
   return <QUnfold show={show} style={{ paddingTop: S[3], gap: S[3] }}>{children}</QUnfold>;
 }
 
+/** Whether the page this is drawn in is the one in view (pages stay mounted): mascots move only then. */
+const InPagina = createContext(true);
+
+/** The idle heart: it breathes, blinks and bounces when tapped (frames), only while its page is in view. */
+function CuoreVivo() {
+  const inPagina = useContext(InPagina);
+  return <View style={{ alignSelf: 'center' }}><QMascotMotion motion={motion} size={96} paused={!inPagina} tapHappy /></View>;
+}
+
 /** The heart of an empty or outcome state: decorative (the title says the state), 4:3, never
  *  cropped or tinted. `width` is the size in dp. */
 function Cuore({ source, width, ratio = 4 / 3 }: { source: number; width: number; ratio?: number }) {
-  return (
-    <Image
-      source={source}
-      accessible={false}
-      importantForAccessibility="no"
-      resizeMode="contain"
-      style={{ width, height: width / ratio, maxWidth: '100%', alignSelf: 'center' }}
-    />
-  );
-}
-const ART = {
+  const inPagina = useContext(InPagina);
+  return <QMascot source={source} size={width} ratio={ratio} paused={!inPagina} style={{ alignSelf: 'center', maxWidth: '100%' }} />;
+}const ART = {
   collega: require('../assets/empty/health-collega.png'),
   primaSync: require('../assets/empty/health-prima-sync.png'),
   primaRiuscita: require('../assets/empty/health-prima-riuscita.png'),
@@ -155,7 +156,7 @@ function Pagine({ index, pages, insets }: { index: number; pages: React.ReactNod
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{ paddingTop: qTopBarHeight(insets.top) + S[4], paddingBottom: qTabBarSpace(insets.bottom), paddingHorizontal: S[4], gap: S[5] }}
           >
-            {page}
+            <InPagina.Provider value={i === index}>{page}</InPagina.Provider>
           </ScrollView>
         </Scena>
       ))}
@@ -172,9 +173,6 @@ function Riga({ label, level, state }: { label: string; level: Level; state: str
     </View>
   );
 }
-
-/** The Diagnosi page's position in the tab bar: the mascot there moves only while that page is in view. */
-const PAGINA_DIAGNOSI = 2;
 
 function Schermata() {
   const insets = useSafeAreaInsets();
@@ -554,7 +552,7 @@ function Schermata() {
         <Pezzo show={!diag && !diagBusy && !diagError}><Cuore source={ART.diagnosi} width={136} /></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
         <Pezzo show={!!diag && diag.every((d) => d.sources.length === 0 && d.items.length === 0)}>
-          <View style={{ alignSelf: 'center' }}><QMascotMotion motion={motion} size={96} paused={page !== PAGINA_DIAGNOSI} tapHappy /></View>
+          <CuoreVivo />
           <Testo muted>Per questo giorno Health Connect non ha dati.</Testo>
         </Pezzo>
         <Pezzo show={!!diag}>
