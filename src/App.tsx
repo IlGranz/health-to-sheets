@@ -13,9 +13,10 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming, type Sh
 import { AppState, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
+  QBreathe, QButton, QCard, QField, QFloatingTabBar, QHapticTester, QLabel, QLoadingButton, QMascotMotion, QNumber, QSkeleton, QSwitch, QTopBar, QUnfold, QuieteProvider, qEase, qFont,
   qTabBarSpace, qText, qTokens, qTopBarHeight, useQ, type QTabItem,
 } from 'quiete';
+import { motion } from '../assets/motion/motion';
 import { addDays, dayLabel, localTime, today } from './lib/days';
 import {
   TYPES, TYPE_LABEL, askPermissions, checkHealth, diagnose, openHealthConnectSettings, readRange,
@@ -98,7 +99,6 @@ const ART = {
   primaRiuscita: require('../assets/empty/health-prima-riuscita.png'),
   erroreRete: require('../assets/empty/health-errore-rete.png'),
   diagnosi: require('../assets/empty/health-diagnosi.png'),
-  vuoto: require('../assets/poses/heart-idle.png'),
 };
 
 /** A short wait inside a card: the Breathe cloud with its line of text. */
@@ -172,6 +172,9 @@ function Riga({ label, level, state }: { label: string; level: Level; state: str
     </View>
   );
 }
+
+/** The Diagnosi page's position in the tab bar: the mascot there moves only while that page is in view. */
+const PAGINA_DIAGNOSI = 2;
 
 function Schermata() {
   const insets = useSafeAreaInsets();
@@ -551,7 +554,7 @@ function Schermata() {
         <Pezzo show={!diag && !diagBusy && !diagError}><Cuore source={ART.diagnosi} width={136} /></Pezzo>
         <Pezzo show={!diag && !diagBusy && !diagError}><QButton block label="Leggi questo giorno" onPress={() => leggiGiorno(day)} /></Pezzo>
         <Pezzo show={!!diag && diag.every((d) => d.sources.length === 0 && d.items.length === 0)}>
-          <Cuore source={ART.vuoto} width={96} ratio={1} />
+          <View style={{ alignSelf: 'center' }}><QMascotMotion motion={motion} size={96} paused={page !== PAGINA_DIAGNOSI} tapHappy /></View>
           <Testo muted>Per questo giorno Health Connect non ha dati.</Testo>
         </Pezzo>
         <Pezzo show={!!diag}>
